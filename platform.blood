@@ -12,6 +12,52 @@ pub extern service WinPower {
     fn set_thread_execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
 }
 
+/// Notification-area integration implemented in `win_tray.c`. Compiled only on Windows; other
+/// targets keep the ordinary visible-window behavior.
+@target(os = "windows")
+pub extern service WinTray {
+    fn attach_host(host: u64) -> u32 = "mateinate_tray_attach_host";
+    fn hide_host(host: u64) -> u32 = "mateinate_tray_hide_host";
+    fn window_hidden() -> u32 = "mateinate_tray_window_hidden";
+    fn destroy() -> u32 = "mateinate_tray_destroy";
+}
+
+/// Starts in the Windows notification area (hidden window + tray icon). Returns false on other
+/// targets or if the tray icon could not be installed, in which case the window stays normal.
+pub fn tray_attach(host: u64) -> bool needs { WinTray } {
+    if std.os.target() is .Windows {
+        WinTray.attach_host(host) != 0u32
+    } else {
+        false
+    }
+}
+
+/// Hides a visible window to the tray. Returns false when no tray icon is active.
+pub fn tray_hide(host: u64) -> bool needs { WinTray } {
+    if std.os.target() is .Windows {
+        WinTray.hide_host(host) != 0u32
+    } else {
+        false
+    }
+}
+
+/// Whether the tray-managed window is currently hidden in the notification area. Always false on
+/// other targets, where the window is an ordinary visible window.
+pub fn tray_window_hidden() -> bool needs { WinTray } {
+    if std.os.target() is .Windows {
+        WinTray.window_hidden() != 0u32
+    } else {
+        false
+    }
+}
+
+/// Removes the tray icon and restores the original window procedure on shutdown.
+pub fn tray_destroy() needs { WinTray } {
+    if std.os.target() is .Windows {
+        let _ = WinTray.destroy()
+    }
+}
+
 const ES_CONTINUOUS: u32 = 0x80000000u32
 const ES_SYSTEM_REQUIRED: u32 = 0x00000001u32
 const ES_DISPLAY_REQUIRED: u32 = 0x00000002u32
@@ -197,6 +243,18 @@ test "Windows accepts a continuous power request and releases it" {
             assert win_set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
             assert win_set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
             assert win_set_state(ES_CONTINUOUS)
+        }
+    } else {
+        assert !(std.os.target() is .Windows)
+    }
+}
+
+test "tray helpers are inert when no tray window is attached" {
+    if std.os.target() is .Windows {
+        provide { WinTray } {
+            assert !tray_window_hidden()
+            assert !tray_hide(0u64)
+            tray_destroy()
         }
     } else {
         assert !(std.os.target() is .Windows)

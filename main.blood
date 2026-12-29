@@ -2,111 +2,194 @@
 /// Run `blood run` in this folder, or build a native binary with `blood build`.
 namespace mateinate
 
-/// Wires the pure session state, the platform hold, and the window together. The ambient
-/// providers cover the window host, clock, child-process helpers on macOS/Linux, and the Windows
-/// power symbol used by `platform.blood` (pruned on other targets).
+const HIDDEN_POLL_MS: u64 = 90u64
+const HIDDEN_CLOCK_NS: u64 = 90_000_000u64
+
+/// Wires the pure session state, the platform hold, the tray behavior, and the window together.
+/// The ambient providers cover the window host, clock, child-process helpers on macOS/Linux, the
+/// Windows power symbol and the Windows tray helper (both pruned on other targets).
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower } {
-        ui.run(WIN_TITLE, WIN_W, WIN_H, AppState {}, draw, |mut s, move msg, move cmds| {
-            match msg {
-                .Tick(epoch) => {
-                    // Stale timer callbacks from before a stop/restart carry an old epoch.
-                    if epoch == s.epoch && s.model.active && !is_open_ended(s.model) {
-                        let now = std.perf.now_ns()
-                        let was_active = s.model.active
-                        let water_before = water_level(s, now)
-                        let cmd = tick(mut s.model, now)
-                        apply_wake_cmd(mut s.model, cmd)
-                        if was_active && !s.model.active {
-                            s.epoch += 1u64
-                            start_water_anim(mut s, now, false, water_before)
-                            if anim_running(s, now) {
-                                cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(s.epoch))
-                            }
-                        } else if s.model.active {
-                            cmds.after(std.time.millis(TICK_MS), .Tick(epoch))
-                        }
-                    }
-                },
-                .AnimTick(epoch) => {
-                    let now = std.perf.now_ns()
-                    if epoch == s.epoch && anim_running(s, now) {
-                        cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(epoch))
-                    }
-                },
-                .Quit => {
+    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, WinTray } {
+        // On Windows the window is created hidden so no window or taskbar button flashes before
+        // the tray icon takes over; tray_attach shows it again if the icon cannot be installed.
+        // Other targets keep the ordinary visible-window behavior.
+        let start_hidden = std.os.target() is .Windows
+        let sh = ui.Window.open(
+            WIN_W,
+            WIN_H,
+            WIN_TITLE,
+            ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Standard { start_hidden: start_hidden },
+        )
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+
+        let host = sh.host_handle()
+        // On Windows this installs the notification-area icon and hides the window before the
+        // first frame. Other targets keep the ordinary visible-window behavior.
+        let tray_active = tray_attach(host)
+        defer tray_destroy()
+
+        let w = ui.Scene.open<Msg>(256u64, WIN_W, WIN_H)
+        let state = AppState {}
+        let ev_buf = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+        let text = ui.OutlineText {}
+        // The standard `Window.run_with` loop keeps drawing and presenting whenever the scene is
+        // moving (steam, bubbles, dial sweep), even while the window sits hidden in the tray. This
+        // is the same poll -> route -> step -> present cycle, except a hidden window renders no
+        // frames: it only feeds the scene clock so `Cmds.after` timers (countdown, expiry, hold
+        // release) keep firing, and redraws from the current model as soon as it is shown again.
+        let hidden = tray_window_hidden()
+        let last_active = false
+        let last_clock_ns = std.perf.now_ns()
+        loop {
+            let now_hidden = tray_window_hidden()
+            if now_hidden != hidden {
+                hidden = now_hidden
+                if !hidden { w.invalidate() }
+            }
+            if !hidden {
+                let kind = w.step_host_with(state, mut sh, draw)
+                let active = w.wants_frame()
+                if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || (last_active && !active) {
+                    let _ = ui.Window.present(mut sh, mut w, kind, active)
+                }
+                last_active = active
+            }
+            let alive = ui.Window.poll_inputs_with(
+                mut sh,
+                if hidden { HIDDEN_POLL_MS } else { 16u64 },
+                mut ev,
+                mut w,
+                mut state,
+                text,
+                draw,
+                |mut s, move msg, move cmds| on_msg(mut s, move msg, move cmds, tray_active, host),
+            )
+            if !alive { break }
+            if hidden && w.next_deadline_ns() is .Some(_) {
+                // Timers fire when the scene clock sees an event; nudge it while hidden.
+                let now = std.perf.now_ns()
+                if now - last_clock_ns >= HIDDEN_CLOCK_NS {
+                    last_clock_ns = now
+                    let _ = sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+                }
+            }
+        }
+        0u8
+    }
+}
+
+/// Applies one routed message to the session state, scheduler, and keep-awake hold.
+fn on_msg(
+    mut s: AppState,
+    move msg: Msg,
+    move cmds: ui.Cmds<Msg>,
+    tray_active: bool,
+    host: u64,
+) -> ui.Cmds<Msg> needs { WinTray, WinPower, std.sys.Process, std.sys.Clock } {
+    match msg {
+        .Tick(epoch) => {
+            // Stale timer callbacks from before a stop/restart carry an old epoch.
+            if epoch == s.epoch && s.model.active && !is_open_ended(s.model) {
+                let now = std.perf.now_ns()
+                let was_active = s.model.active
+                let water_before = water_level(s, now)
+                let cmd = tick(mut s.model, now)
+                apply_wake_cmd(mut s.model, cmd)
+                if was_active && !s.model.active {
                     s.epoch += 1u64
-                    if s.model.active {
-                        let cmd = toggle_session(mut s.model, now_moment())
-                        apply_wake_cmd(mut s.model, cmd)
-                    }
-                    cmds.quit()
-                },
-                other => {
-                    let moment = now_moment()
-                    let now_before = std.perf.now_ns()
-                    let water_before = water_level(s, now_before)
-                    let was_active = s.model.active
-                    let cmd: WakeCmd = match other {
-                        .Toggle => {
-                            sync_drafts(mut s)
-                            toggle_session(mut s.model, moment)
-                        },
-                        .Preset(i) => select_preset(mut s.model, i, moment),
-                        .Open => select_open(mut s.model, moment),
-                        .ModeQuick => choose_mode(mut s, 0u8, moment),
-                        .ModeHours => choose_mode(mut s, 1u8, moment),
-                        .ModeUntil => choose_mode(mut s, 2u8, moment),
-                        .HoursEarlier => {
-                            nudge_hours(mut s, false, moment)
-                            .None
-                        },
-                        .HoursLater => {
-                            nudge_hours(mut s, true, moment)
-                            .None
-                        },
-                        .HoursEdited(text) => {
-                            edit_hours(mut s, text, moment)
-                            .None
-                        },
-                        .WheelHours(dy) => {
-                            wheel_hours(mut s, dy, moment)
-                            .None
-                        },
-                        .HourEdited(text) => {
-                            edit_hour(mut s, text, moment)
-                            .None
-                        },
-                        .WheelHour(dy) => {
-                            wheel_hour(mut s, dy, moment)
-                            .None
-                        },
-                        .MinuteEdited(text) => {
-                            edit_minute(mut s, text, moment)
-                            .None
-                        },
-                        .WheelMinute(dy) => {
-                            wheel_minute(mut s, dy, moment)
-                            .None
-                        },
-                        .ToggleDisplay => toggle_display(mut s.model),
-                        _ => .None,
-                    }
-                    s.epoch += 1u64
-                    apply_wake_cmd(mut s.model, cmd)
-                    let now = std.perf.now_ns()
-                    if s.model.active != was_active {
-                        start_water_anim(mut s, now, s.model.active, water_before)
-                    }
+                    start_water_anim(mut s, now, false, water_before)
                     if anim_running(s, now) {
                         cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(s.epoch))
                     }
-                    if s.model.active && !is_open_ended(s.model) {
-                        cmds.after(std.time.millis(TICK_MS), .Tick(s.epoch))
-                    }
-                },
+                } else if s.model.active {
+                    cmds.after(std.time.millis(TICK_MS), .Tick(epoch))
+                }
             }
-            cmds
-        })
+        },
+        .AnimTick(epoch) => {
+            let now = std.perf.now_ns()
+            if epoch == s.epoch && anim_running(s, now) {
+                cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(epoch))
+            }
+        },
+        .Quit => {
+            // With an active tray icon, Esc hides like the title-bar X; Exit lives in the tray
+            // menu and lets the native close path finish the loop.
+            if !(tray_active && tray_hide(host)) {
+                s.epoch += 1u64
+                if s.model.active {
+                    let cmd = toggle_session(mut s.model, now_moment())
+                    apply_wake_cmd(mut s.model, cmd)
+                }
+                cmds.quit()
+            }
+        },
+        other => {
+            let moment = now_moment()
+            let now_before = std.perf.now_ns()
+            let water_before = water_level(s, now_before)
+            let was_active = s.model.active
+            let cmd: WakeCmd = match other {
+                .Toggle => {
+                    sync_drafts(mut s)
+                    toggle_session(mut s.model, moment)
+                },
+                .Preset(i) => select_preset(mut s.model, i, moment),
+                .Open => select_open(mut s.model, moment),
+                .ModeQuick => choose_mode(mut s, 0u8, moment),
+                .ModeHours => choose_mode(mut s, 1u8, moment),
+                .ModeUntil => choose_mode(mut s, 2u8, moment),
+                .HoursEarlier => {
+                    nudge_hours(mut s, false, moment)
+                    .None
+                },
+                .HoursLater => {
+                    nudge_hours(mut s, true, moment)
+                    .None
+                },
+                .HoursEdited(text) => {
+                    edit_hours(mut s, text, moment)
+                    .None
+                },
+                .WheelHours(dy) => {
+                    wheel_hours(mut s, dy, moment)
+                    .None
+                },
+                .HourEdited(text) => {
+                    edit_hour(mut s, text, moment)
+                    .None
+                },
+                .WheelHour(dy) => {
+                    wheel_hour(mut s, dy, moment)
+                    .None
+                },
+                .MinuteEdited(text) => {
+                    edit_minute(mut s, text, moment)
+                    .None
+                },
+                .WheelMinute(dy) => {
+                    wheel_minute(mut s, dy, moment)
+                    .None
+                },
+                .ToggleDisplay => toggle_display(mut s.model),
+                _ => .None,
+            }
+            s.epoch += 1u64
+            apply_wake_cmd(mut s.model, cmd)
+            let now = std.perf.now_ns()
+            if s.model.active != was_active {
+                start_water_anim(mut s, now, s.model.active, water_before)
+            }
+            if anim_running(s, now) {
+                cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(s.epoch))
+            }
+            if s.model.active && !is_open_ended(s.model) {
+                cmds.after(std.time.millis(TICK_MS), .Tick(s.epoch))
+            }
+        },
     }
+    cmds
 }

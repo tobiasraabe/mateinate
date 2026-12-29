@@ -6,7 +6,7 @@ Repository: [github.com/tobiasraabe/mateinate](https://github.com/tobiasraabe/ma
 
 ![Mateinate keeping the computer awake](docs/screenshots/steeping.png)
 
-Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The UI keeps the header, dial and active strip truthful, so it never pretends to keep a machine awake after a failed request.
+Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The UI keeps the header, dial and active strip truthful, so it never pretends to keep a machine awake after a failed request. On Windows the app lives in the notification area (system tray): it starts hidden with only a tray icon, closing the window hides it back there instead of quitting, and a running countdown and power hold keep going while it is hidden.
 
 ## What it does
 
@@ -20,9 +20,10 @@ Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose h
 - **Chimarrao water animation** — at rest the gourd is dry and centered. On activation a Brazilian hot-water thermos slides in from the right, tilts, pours a golden stream into the gourd, fills it, then settles upright beside it with steam and rising bubbles. On deactivation the thermos withdraws, the water drains out, and the gourd glides back to its dry resting pose.
 - **Countdown dial** — an amber bottle-cap gauge drains toward the deadline, with a cream bead at the leading edge. The numerals auto-fit inside the round disc: short values use 40 pt, while long 24-hour countdowns such as `24:00:00` or `23:59:57` step down to 29 pt so they stay clear of the ring. Open-ended sessions get a slowly orbiting terracotta sweep; Until previews the target clock time, and active Until sessions count down with `AWAKE UNTIL 21:30` under the numerals.
 - **Compact active strip** — only while running, two small pills appear under the dial: `System + Wi-Fi awake` and either `Screen stays on` or `Screen may sleep`.
-- **Traditional mate art & app icon** — the gourd, bombilla and Brazilian hot-water thermos, with warm label yellow, bottle-glass greens, cream paper and a terracotta accent. No third-party branding. The matching app icon is embedded in the Windows executable and used for Explorer, taskbar, title bar and Alt-Tab.
-- **Safe cleanup** — stopping, timer expiry, closing the window, or pressing `Esc` releases the hold. If the app crashes, the macOS and Linux helpers also exit on their own.
-- **Cross-platform UI** — one Blood `ui` layout for all three desktops; no network access, no background service or tray process.
+- **Traditional mate art & app icon** — the gourd, bombilla and Brazilian hot-water thermos, with warm label yellow, bottle-glass greens, cream paper and a terracotta accent. No third-party branding. The matching app icon is embedded in the Windows executable and used for Explorer, taskbar, title bar, Alt-Tab and the notification-area (tray) icon.
+- **Windows tray icon & close-to-tray** — on Windows the app starts in the notification area with no visible window and no taskbar button. Left-click the tray icon to open Mateinate, or right-click it for **Open Mateinate** / **Exit** (**Open Mateinate** is the default item). The title-bar **X**, `Alt+F4`, and `Esc` hide the window back to the tray instead of quitting; the window draws nothing while hidden, but timers keep running so the countdown, keep-awake hold, and expiry all stay on time. **Exit** terminates cleanly and removes the icon. macOS and Linux have no tray icon: the window opens normally, and closing it (or `Esc`) quits as before.
+- **Safe cleanup** — stopping, timer expiry, closing the window, or pressing `Esc` releases the hold. On Windows, closing the window or pressing `Esc` only hides it to the tray and keeps an active session running; tray **Exit** (or an OS shutdown/sign-out) ends the process, and Windows drops its power request automatically on exit. If the app crashes, the macOS and Linux helpers also exit on their own.
+- **Cross-platform UI** — one Blood `ui` layout for all three desktops; no network access and no background service or helper daemon (on Windows the app itself hosts the notification-area icon).
 
 ### Chimarrao pour & drain animation
 
@@ -76,9 +77,9 @@ blood build -o mateinate.exe        # Windows
 blood build -o mateinate            # macOS / Linux
 ```
 
-The checked-in `package.lock` pins the `ui` and `motion` dependencies; `blood pkg fetch` (or `blood test`) fetches them on a new machine.
+The checked-in `package.lock` pins the `ui`, `ui.tokens` and `motion` dependencies; `blood pkg fetch` (or `blood test`) fetches them on a new machine.
 
-On Windows the manifest links the executable with `/SUBSYSTEM:WINDOWS`, so double-clicking `mateinate.exe` opens only the app window, with no console window behind it. `blood run` is a terminal command, so it naturally uses the terminal it was started from; use the built `.exe` for a clean launch.
+On Windows the manifest links the executable with `/SUBSYSTEM:WINDOWS`, so double-clicking `mateinate.exe` starts only the tray icon, with no console window and no visible app window behind it. Windows 11 usually places new tray icons in the hidden-icons flyout: click the taskbar's `^` chevron to reveal the Mateinate icon, then left-click it to open the window (Windows remembers the choice if you drag it onto the taskbar). Right-click the icon for **Open Mateinate** / **Exit**. The same tray behavior applies when starting with `blood run`, which is a terminal command and naturally uses the terminal it was started from.
 
 ### Requirements
 
@@ -128,8 +129,8 @@ A practical caveat: this prevents the operating system from sleeping the machine
 - Pick a mode tab, fill in its input (type, nudge, or mouse wheel), toggle **Keep the screen on**, then press **Start** / **Stop**.
 - `Tab` / `Shift+Tab` moves focus, including into the editable fields; `Enter` or `Space` activates focused tabs, chips, nudges and the main button; fields accept typing, selection, copy/paste and normal caret keys.
 - `Ctrl+A` selects a field's current value, so typing a new number replaces it.
-- `Esc` closes the window and releases the hold.
-- The timer ticks five times per second, but countdown labels only change once per second; the ring is animated by a UI spring, bubbles/steam by GPU drift, and the pour/drain transition at roughly 60 fps while it runs.
+- `Esc` closes the window and releases the hold. On Windows, when the tray icon is active, `Esc`, the title-bar **X**, and `Alt+F4` hide the window back to the tray instead and keep an active session running; use the tray menu's **Exit** to quit. On macOS and Linux (and on Windows if the tray icon could not be installed) `Esc` and closing the window quit as before.
+- The timer ticks five times per second, but countdown labels only change once per second; the ring is animated by a UI spring, bubbles/steam by GPU drift, and the pour/drain transition at roughly 60 fps while it runs. While the window is hidden in the Windows tray, no frames are drawn; the timer tick and countdown continue in the background and the window repaints from the current state when reopened.
 
 ## App icon
 
@@ -140,17 +141,18 @@ A practical caveat: this prevents the operating system from sleeping the machine
 | `assets/mateinate.ico` | Multi-resolution Windows icon (16, 24, 32, 48, 64, 128, 256 px). |
 | `docs/animations/chimarrao.gif` | Captured live pour → active → drain sequence. |
 
-`package.blood` embeds `assets/mateinate.ico` plus `VERSIONINFO` strings (`ProductName`, `FileDescription`, `CompanyName`, `LegalCopyright`) directly into the PE through Blood's `windows: Windows { .. }` manifest section. Explorer and the taskbar read that embedded group; Blood's `ui` package loads group 1 from the same executable for the window title bar and Alt-Tab, so no separate icon file is needed at runtime.
+`package.blood` embeds `assets/mateinate.ico` plus `VERSIONINFO` strings (`ProductName`, `FileDescription`, `CompanyName`, `LegalCopyright`) directly into the PE through Blood's `windows: Windows { .. }` manifest section. Explorer and the taskbar read that embedded group; Blood's `ui` package loads group 1 from the same executable for the window title bar and Alt-Tab, and `win_tray.c` loads the same group 1 at the notification-area icon size for the tray icon, so no separate icon file is needed at runtime.
 
 ## How it is put together
 
 | File | Role |
 | --- | --- |
 | `core.blood` | Pure session model: Quick presets, `quick_open` memory, custom hours clamping, 24-hour clock part helpers, "until" delay math, countdown formatting, progress, notice clearing, hold/release/acquire command vocabulary. No clock reads or OS calls. 22 unit tests. |
-| `platform.blood` | Platform layer: Windows direct FFI to `kernel32!SetThreadExecutionState`; macOS/Linux detached helper processes via `std.sys.spawn_io`; `now_moment` reads monotonic + local wall clocks. 2 tests. |
+| `platform.blood` | Platform layer: Windows direct FFI to `kernel32!SetThreadExecutionState`; Windows tray wrappers around `win_tray.c` (attach, hide, hidden-state query, destroy); macOS/Linux detached helper processes via `std.sys.spawn_io`; `now_moment` reads monotonic + local wall clocks. 3 tests. |
+| `win_tray.c` | Windows-only C helper linked into the executable: notification-area icon from embedded icon group 1 via `Shell_NotifyIconW` (version-4 callbacks, `TaskbarCreated` re-add), popup menu with **Open Mateinate** (default) / **Exit**, and a window subclass that hides on `WM_CLOSE` and lets the menu's **Exit** through to the normal UI quit path. Releases the icon, restores the original window procedure, and frees the loaded icon on detach/destroy. |
 | `screen.blood` | Entire visual design, adaptive countdown font, editable-field and wheel draft logic, mode tabs, chimarrao pose math + canvas art, accessible labels and eleven headless layout/edit/routing/animation tests. |
-| `main.blood` | `ui.run` wiring, epoch-based timer and animation scheduling, ambient service providers. |
-| `package.blood` | Dependencies (`ui`, `motion`), Windows icon/version metadata, GUI subsystem, and the `SetThreadExecutionState` FFI symbol allowlist. |
+| `main.blood` | Tray-aware event loop: polls, routes, steps, and presents like `Window.run_with`, but skips drawing/presenting while the window is hidden and feeds clock ticks so `Cmds.after` timers still fire; epoch-based timer and animation scheduling; Esc-hides-to-tray handling; ambient service providers. |
+| `package.blood` | Dependencies (`ui`, `ui.tokens`, `motion`), Windows icon/version metadata, GUI subsystem, the `win_tray.c` C source link (`shell32`, `user32`), and the FFI symbol allowlist (`SetThreadExecutionState` plus the tray exports). |
 
 ### Platform mechanisms
 
@@ -162,12 +164,22 @@ A practical caveat: this prevents the operating system from sleeping the machine
 
 On Linux the display option adds `idle` to the logind inhibitor; whether that also keeps the physical screen lit depends on the desktop environment honoring logind idle inhibitors. The active strip shows what is held; if a helper cannot start, the session unwinds and a warning pill names what failed.
 
+### Windows tray behavior
+
+- **Starting:** on Windows the UI window is created hidden and the tray icon is installed before the first frame, so no window or taskbar button flashes at launch. If the icon cannot be installed, the app fails open: the ordinary window is shown and closing it quits.
+- **Hiding:** the title-bar **X**, `Alt+F4`, and `Esc` hide the window to the tray (`ShowWindow(SW_HIDE)` through the UI shell); `Esc` no longer quits while the tray icon is active. Minimizing still minimizes to the taskbar.
+- **Timers while hidden:** hiding does not stop the event loop or release the power request. The loop stops drawing frames while hidden, but feeds `EV_TICK` clock events to the scene so `Cmds.after` timers (the 200 ms countdown tick, expiry release, drain animation completions) keep firing; on reopen it invalidates and redraws from the current model state.
+- **Opening:** left-clicking the tray icon, pressing Enter/Space on it, or choosing **Open Mateinate** from its context menu shows the window (restoring it if minimized) and brings it to the foreground. The menu is a normal popup with **Open Mateinate** as the bold default item, a separator, and **Exit**.
+- **Exiting:** **Exit** asks the UI window procedure to close for real (`g_quitting` lets `WM_CLOSE` through); the loop ends, `tray_destroy()` removes the icon, and the process exits with code 0. The icon is also removed if the window is destroyed directly.
+- **Explorer restarts:** the helper listens for the `TaskbarCreated` message and re-adds the icon.
+- **Other targets:** the tray helper and `WinTray` service are Windows-only (`@target(os = "windows")`); macOS and Linux keep the ordinary visible window, `Esc`/close quit and release the hold.
+
 ### Cross-platform status
 
 Verified in this workspace with Blood `0.0.26`:
 
-- **Windows 11 x64** — `check`, `lint`, 35/35 tests, production build (`mateinate.exe`, 520×668 window, Windows GUI subsystem, embedded icon + version info), live window run. Scripted through Quick, custom Hours typing (including the 24-hour `24:00:00` / `23:59:57` fit check) and mouse wheel, typed 24-hour Until (`21:30`) and wheel on both time fields, display on/off, open-ended, Start/Stop, and `Esc` close (exit code 0). Captured the 2 s pour and 0.9 s drain animations frame by frame into the GIF above.
-- **Linux x86-64 (Ubuntu 22.04 WSL, Clang 19)** — `check`, 35/35 native tests, and `blood build` succeeded. The window itself was not launched under WSL because `wgpu-native` v29 and the desktop development stack are not installed there.
+- **Windows 11 x64** — `check`, `lint`, 36/36 tests, production build (`mateinate.exe`, 520×668 logical window, Windows GUI subsystem, embedded icon + version info), live window and tray run. The tray build was exercised on a 200% DPI desktop: launch showed the hidden `BloodUiWindowClass` window with no visible window/taskbar button and only the embedded app icon in the tray overflow flyout; left-clicking the icon and choosing tray **Open Mateinate** both showed and foregrounded the window with a correctly painted frame; **X**, `Alt+F4`, and `Esc` (twice) all hid the window while the process stayed alive; a 30 m session started before hiding kept counting down (read 29:47 after 14 s, 12 s of it hidden) and the ACTIVE pill, `System + Wi-Fi awake` / `Screen stays on` strip, and **Stop** button were intact on reopen; the tray context menu showed **Open Mateinate** (bold) and **Exit**; **Exit** exited with code 0 and the icon was gone from the flyout; a simulated `TaskbarCreated` re-add kept the icon working. Hidden with an active session, CPU use fell from ~14% of a core (rendering drift frames while hidden) to ~0.3% after the hidden-aware loop. An Until `13:30` session started at 13:28:01 and hidden at 13:28:20 expired on time while hidden: reopening at 13:30:12 showed the `DONE` badge, a drained dry gourd (the 0.9 s drain animation had finished while hidden), no active strip, and the yellow **Start** button, with hidden CPU still ~0.1–0.3% across the expiry. Earlier window-run checks still apply: Quick, custom Hours typing (including the 24-hour `24:00:00` / `23:59:57` fit check) and mouse wheel, typed 24-hour Until (`21:30`) and wheel on both time fields, display on/off, open-ended, Start/Stop; the 2 s pour and 0.9 s drain animations were captured frame by frame into the GIF above. `powercfg /requests` could not be run in this workspace because it requires elevation; the Windows hold was verified by API tests and stays in force because hiding never calls `SetThreadExecutionState(ES_CONTINUOUS)` while the process and active session continue.
+- **Linux x86-64 (Ubuntu 22.04 WSL, Clang 19)** — `check`, 36/36 native tests, and `blood build` succeeded. The window itself was not launched under WSL because `wgpu-native` v29 and the desktop development stack are not installed there.
 - **macOS arm64** — `blood build --emit ir --target macos-arm64` compiles cleanly. Not executed on Mac hardware in this workspace.
 
 ## Notes
@@ -175,6 +187,7 @@ Verified in this workspace with Blood `0.0.26`:
 - Blood is pre-alpha; this project pins package versions in `package.lock`.
 - Unsupported targets (for example WebAssembly) show a warning instead of claiming the machine is held awake.
 - If a helper cannot start, the session unwinds, the button returns to **Start**, and a red warning pill under the dial explains what failed.
+- On Windows each launch creates its own tray icon and window; there is no single-instance lock, so launching twice leaves two tray icons running.
 
 ## License
 

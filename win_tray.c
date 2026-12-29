@@ -1,0 +1,287 @@
+// Windows notification-area (system tray) integration for Mateinate.
+//
+// The UI package creates the real window and runs the event loop. This file subclasses that
+// window to add the idiomatic background-app behavior:
+//   * an icon in the taskbar notification area (loaded from the executable's embedded icon group)
+//   * close (X) and Alt+F4 hide the window to the tray instead of exiting
+//   * left click opens the window; right click shows "Open Mateinate" / "Exit"
+//   * "Exit" lets WM_CLOSE through so the normal UI close path can finish cleanly
+//
+// All functions are called from the UI thread; commands such as Open/Exit run inside the window's
+// own message pump, so no extra threads or synchronization are needed.
+
+#define _WIN32_WINNT 0x0601
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define UNICODE
+#define _UNICODE
+
+#include <windows.h>
+#include <shellapi.h>
+#include <stdint.h>
+#include <string.h>
+
+// Exported by pkg/ui's Windows shell (shell_win.c) and declared here rather than including an
+// internal UI header, so this file only needs the Windows SDK.
+extern void *blood_win_hwnd_for_host(uint64_t host);
+extern uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible);
+
+#define MATEINATE_TRAY_ID 1u
+#define MATEINATE_CMD_OPEN 1u
+#define MATEINATE_CMD_EXIT 2u
+#define UI_WAKE_MESSAGE (WM_APP + 1u)
+
+// Notification-area callback codes. Version 4 delivers NIN_SELECT/NIN_KEYSELECT/WM_CONTEXTMENU;
+// without NIM_SETVERSION the low word carries the classic mouse message instead. Handle both.
+#ifndef NIN_SELECT
+#define NIN_SELECT (WM_USER + 0)
+#endif
+#ifndef NIN_KEYSELECT
+#define NIN_KEYSELECT (WM_USER + 1)
+#endif
+
+static HWND g_hwnd = NULL;
+static uint64_t g_host = 0u;
+static WNDPROC g_orig_wndproc = NULL;
+static HICON g_icon = NULL;
+static BOOL g_icon_owned = FALSE;
+static BOOL g_icon_added = FALSE;
+static BOOL g_quitting = FALSE;
+static UINT g_callback_message = 0u;
+static UINT g_taskbar_created_message = 0u;
+static NOTIFYICONDATAW g_nid;
+
+static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+// Shows or hides the window through the UI shell when possible so its own hidden/cloaked/foreground
+// bookkeeping stays in sync; falls back to plain ShowWindow if the shell handle is unusable.
+static void tray_set_visible(uint64_t host, HWND hwnd, BOOL visible) {
+    if (host != 0u && blood_ui_set_visible(host, visible ? 1u : 0u) == 1u) return;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    (void)ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
+    if (visible) (void)SetForegroundWindow(hwnd);
+}
+
+static int tray_add_icon(void) {
+    if (!g_hwnd || !g_icon) return 0;
+    memset(&g_nid, 0, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = MATEINATE_TRAY_ID;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    g_nid.uCallbackMessage = g_callback_message;
+    g_nid.hIcon = g_icon;
+    lstrcpynW(g_nid.szTip, L"Mateinate", (int)(sizeof(g_nid.szTip) / sizeof(g_nid.szTip[0])));
+    if (!Shell_NotifyIconW(NIM_ADD, &g_nid) && !Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
+        g_icon_added = FALSE;
+        return 0;
+    }
+    g_icon_added = TRUE;
+    // Prefer the modern (version 4) callback protocol for consistent click/context-menu events.
+    NOTIFYICONDATAW versioned = g_nid;
+    versioned.uVersion = NOTIFYICON_VERSION_4;
+    (void)Shell_NotifyIconW(NIM_SETVERSION, &versioned);
+    return 1;
+}
+
+static void tray_remove_icon(void) {
+    if (g_icon_added) {
+        (void)Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_icon_added = FALSE;
+    }
+}
+
+static void tray_show_window(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    tray_set_visible(g_host, hwnd, TRUE);
+    // Wake the UI shell's message wait and ask it to paint the current scene promptly.
+    (void)PostMessageW(hwnd, UI_WAKE_MESSAGE, 0u, 0u);
+    (void)InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void tray_quit(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    g_quitting = TRUE;
+    tray_remove_icon();
+    // Let the original UI window procedure handle WM_CLOSE, which ends its run loop.
+    (void)PostMessageW(hwnd, WM_CLOSE, 0u, 0u);
+}
+
+static void tray_show_menu(HWND hwnd) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    (void)AppendMenuW(menu, MF_STRING, MATEINATE_CMD_OPEN, L"Open Mateinate");
+    (void)AppendMenuW(menu, MF_SEPARATOR, 0u, NULL);
+    (void)AppendMenuW(menu, MF_STRING, MATEINATE_CMD_EXIT, L"Exit");
+    (void)SetMenuDefaultItem(menu, MATEINATE_CMD_OPEN, FALSE);
+    POINT pt;
+    if (!GetCursorPos(&pt)) {
+        pt.x = 0;
+        pt.y = 0;
+    }
+    // Required Win32 dance so the menu closes properly when the user clicks elsewhere.
+    (void)SetForegroundWindow(hwnd);
+    UINT cmd = (UINT)TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        NULL
+    );
+    (void)PostMessageW(hwnd, WM_NULL, 0u, 0u);
+    (void)DestroyMenu(menu);
+    if (cmd == MATEINATE_CMD_OPEN) {
+        tray_show_window(hwnd);
+    } else if (cmd == MATEINATE_CMD_EXIT) {
+        tray_quit(hwnd);
+    }
+}
+
+static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // Explorer restarted or the taskbar was recreated: put our icon back.
+    if (g_taskbar_created_message != 0u && msg == g_taskbar_created_message) {
+        if (!g_quitting) (void)tray_add_icon();
+        return 0;
+    }
+    // Notification-area mouse events.
+    if (g_callback_message != 0u && msg == g_callback_message) {
+        UINT event = (UINT)LOWORD(lp);
+        if (event == NIN_SELECT || event == NIN_KEYSELECT || event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK) {
+            tray_show_window(hwnd);
+        } else if (event == WM_CONTEXTMENU || event == WM_RBUTTONUP) {
+            tray_show_menu(hwnd);
+        }
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        if (g_quitting) {
+            WNDPROC orig = g_orig_wndproc;
+            if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        // X / Alt+F4: keep running in the notification area instead of exiting.
+        tray_set_visible(g_host, hwnd, FALSE);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY && g_hwnd == hwnd) {
+        tray_remove_icon();
+        WNDPROC orig = g_orig_wndproc;
+        g_hwnd = NULL;
+        g_host = 0u;
+        g_orig_wndproc = NULL;
+        LRESULT result = orig ? CallWindowProcW(orig, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+        if (g_icon && g_icon_owned) (void)DestroyIcon(g_icon);
+        g_icon = NULL;
+        g_icon_owned = FALSE;
+        return result;
+    }
+    WNDPROC orig = g_orig_wndproc;
+    if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void tray_release_globals(void) {
+    if (g_hwnd && IsWindow(g_hwnd) && g_orig_wndproc) {
+        WNDPROC cur = (WNDPROC)GetWindowLongPtrW(g_hwnd, GWLP_WNDPROC);
+        if (cur == tray_wndproc) {
+            (void)SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_orig_wndproc);
+        }
+    }
+    if (g_icon && g_icon_owned) (void)DestroyIcon(g_icon);
+    g_icon = NULL;
+    g_icon_owned = FALSE;
+    g_hwnd = NULL;
+    g_host = 0u;
+    g_orig_wndproc = NULL;
+    g_quitting = FALSE;
+}
+
+static uint64_t tray_attach_failed(uint64_t host, HWND hwnd) {
+    if (g_icon && g_icon_owned) (void)DestroyIcon(g_icon);
+    g_icon = NULL;
+    g_icon_owned = FALSE;
+    g_hwnd = NULL;
+    g_host = 0u;
+    g_orig_wndproc = NULL;
+    g_quitting = FALSE;
+    // Fail open: the caller opens the window hidden on Windows expecting a tray icon, so show the
+    // ordinary window again instead of leaving the app with no visible surface.
+    if (blood_ui_set_visible(host, 1u) != 1u && hwnd && IsWindow(hwnd)) {
+        (void)ShowWindow(hwnd, SW_SHOW);
+        (void)SetForegroundWindow(hwnd);
+    }
+    return 0u;
+}
+
+/// Attaches the tray icon + close-to-tray subclass to the UI window for `host`, hides the window
+/// (no-op when the caller already opened it hidden), and returns 1 on success. Returns 0 if the
+/// window could not be found or the icon could not be added; the window is then shown and keeps
+/// its normal close behavior.
+uint64_t mateinate_tray_attach_host(uint64_t host) {
+    HWND hwnd = (HWND)blood_win_hwnd_for_host(host);
+    if (!hwnd || !IsWindow(hwnd)) return 0u;
+    if (g_hwnd == hwnd && g_icon_added) {
+        tray_set_visible(host, hwnd, FALSE);
+        return 1u;
+    }
+    if (g_hwnd) {
+        // Re-attaching to a different window: clean up the previous state first.
+        tray_remove_icon();
+        tray_release_globals();
+    }
+    g_callback_message = RegisterWindowMessageW(L"Mateinate.TrayCallback.v1");
+    g_taskbar_created_message = RegisterWindowMessageW(L"TaskbarCreated");
+    if (!g_callback_message || !g_taskbar_created_message) return tray_attach_failed(host, hwnd);
+
+    HINSTANCE exe = GetModuleHandleW(NULL);
+    int cx = GetSystemMetrics(SM_CXSMICON);
+    int cy = GetSystemMetrics(SM_CYSMICON);
+    g_icon = (HICON)LoadImageW(exe, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+    g_icon_owned = g_icon != NULL;
+    if (!g_icon) {
+        g_icon = LoadIconW(NULL, IDI_APPLICATION);
+        g_icon_owned = FALSE;
+    }
+    if (!g_icon) return tray_attach_failed(host, hwnd);
+
+    g_host = host;
+    g_hwnd = hwnd;
+    g_quitting = FALSE;
+    WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)tray_wndproc);
+    if (!prev) return tray_attach_failed(host, hwnd);
+    g_orig_wndproc = prev;
+    if (!tray_add_icon()) {
+        (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
+        return tray_attach_failed(host, hwnd);
+    }
+    // Normally the caller already opened the window with start_hidden; this also covers a caller
+    // that opened it visible.
+    tray_set_visible(host, hwnd, FALSE);
+    return 1u;
+}
+
+/// Hides the app window to the notification area (Esc while the window is open).
+uint64_t mateinate_tray_hide_host(uint64_t host) {
+    if (!g_hwnd || !g_icon_added) return 0u;
+    HWND hwnd = (HWND)blood_win_hwnd_for_host(host);
+    if (!hwnd || hwnd != g_hwnd || !IsWindow(hwnd)) return 0u;
+    tray_set_visible(host, hwnd, FALSE);
+    return 1u;
+}
+
+/// Whether the tray-owned window is currently hidden (in the notification area or before the
+/// first show). The UI loop uses this to skip rendering while hidden while keeping timers alive.
+uint64_t mateinate_tray_window_hidden(void) {
+    if (!g_hwnd || !IsWindow(g_hwnd)) return 0u;
+    return IsWindowVisible(g_hwnd) ? 0u : 1u;
+}
+
+/// Removes the tray icon, restores the original window procedure if the window still exists, and
+/// releases the loaded icon. Safe to call when nothing was attached.
+uint64_t mateinate_tray_destroy(void) {
+    tray_remove_icon();
+    tray_release_globals();
+    return 1u;
+}
