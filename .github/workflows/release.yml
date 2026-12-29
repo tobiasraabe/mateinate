@@ -149,7 +149,7 @@ jobs:
           Get-ChildItem dist -File | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Upload Windows workflow artifacts (never published from here)
-        uses: actions/upload-artifact@ea165f8d65e6b75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: dist/*
@@ -205,7 +205,7 @@ jobs:
           file dist/*.dmg dist/*.zip
 
       - name: Upload macOS workflow artifacts (never published from here)
-        uses: actions/upload-artifact@ea165f8d65e6b75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos
           path: dist/*
@@ -257,7 +257,7 @@ jobs:
           dpkg-deb -I dist/Mateinate-*.deb
 
       - name: Upload Linux workflow artifacts (never published from here)
-        uses: actions/upload-artifact@ea165f8d65e6b75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: dist/*
