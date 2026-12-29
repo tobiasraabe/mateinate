@@ -326,7 +326,9 @@ try {
     # deselecting the task during an upgrade does not remove a value left by an earlier install.
     if ($wantAutostart) {
         $exeForRun = '"' + (Join-Path $location.TrimEnd('\') 'mateinate.exe') + '"'
-        $null = New-Item -Path $script:RunKey -Force
+        if (-not (Test-Path -LiteralPath $script:RunKey)) {
+            $null = New-Item -Path $script:RunKey
+        }
         $null = New-ItemProperty -LiteralPath $script:RunKey -Name $script:AppName -Value $exeForRun -PropertyType String -Force
     } else {
         $staleRun = Get-ItemProperty -LiteralPath $script:RunKey -Name $script:AppName -ErrorAction SilentlyContinue

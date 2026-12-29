@@ -19,8 +19,6 @@
 #       Linux: ~/.local/opt/mateinate (or $MATEINATE_INSTALL_DIR), launcher symlink
 #              ~/.local/bin/mateinate, ~/.local/share/applications/mateinate.desktop,
 #              hicolor icon and an optional ~/.config/autostart/mateinate.desktop.
-#   - macOS: clears the com.apple.quarantine xattr on the installed app (the build is ad-hoc
-#     signed and not notarized).
 #   - Autostart is opt-in here (--autostart / MATEINATE_AUTOSTART=1). On macOS it writes a
 #     LaunchAgent; on Linux an XDG autostart entry. Mateinate has no background/tray mode yet,
 #     so it opens a visible window when you sign in.
@@ -222,6 +220,21 @@ xml_escape() {
 }
 
 # ---------------------------------------------------------------------------- uninstall
+# An override or stale state file must never authorize removal of unrelated data.
+check_linux_target() {
+    case "$install_dir" in
+        /|*/|*/.|*/..|"$HOME") die "unsafe install directory: $install_dir" ;;
+        /*) ;;
+        *) die "use an absolute install directory" ;;
+    esac
+    [ ! -L "$install_dir" ] || die "refusing a symlink as the install directory"
+    if [ -e "$install_dir" ]; then
+        [ -f "$install_dir/.mateinate-install" ] &&
+            [ -f "$install_dir/bin/mateinate" ] ||
+            die "refusing to replace or remove an unmanaged directory: $install_dir"
+    fi
+}
+
 uninstall_linux() {
     install_dir="$INSTALL_DIR_OVERRIDE"
     state_file="$DATA_HOME/mateinate/install-dir"
@@ -229,15 +242,12 @@ uninstall_linux() {
         install_dir="$(sed -n '1p' "$state_file")"
     fi
     [ -n "$install_dir" ] || install_dir="$HOME/.local/opt/mateinate"
-    case "$install_dir" in
-        /|"$HOME"|"$HOME/") die "refusing to remove unsafe install dir '$install_dir'" ;;
-    esac
+    check_linux_target
 
-    if have pkill; then pkill -x mateinate >/dev/null 2>&1 || true; fi
 
     removed=0
     if [ -d "$install_dir" ]; then rm -rf "$install_dir"; echo "Removed $install_dir"; removed=1; fi
-    if [ -L "$BIN_DIR/mateinate" ] || [ -f "$BIN_DIR/mateinate" ]; then
+    if [ -L "$BIN_DIR/mateinate" ] && [ "$(readlink "$BIN_DIR/mateinate")" = "$install_dir/mateinate" ]; then
         rm -f "$BIN_DIR/mateinate"
         echo "Removed $BIN_DIR/mateinate"
         removed=1
@@ -276,12 +286,15 @@ uninstall_linux() {
 uninstall_macos() {
     app_dir="${INSTALL_DIR_OVERRIDE:-$HOME/Applications}"
     app="$app_dir/Mateinate.app"
+    if [ -e "$app" ] || [ -L "$app" ]; then
+        [ ! -L "$app" ] && [ -f "$app/Contents/MacOS/mateinate" ] ||
+            die "refusing to replace or remove an unrelated app: $app"
+    fi
     plist="$HOME/Library/LaunchAgents/io.github.tobiasraabe.mateinate.plist"
 
     if have launchctl; then
         launchctl bootout "gui/$(id -u)/io.github.tobiasraabe.mateinate" >/dev/null 2>&1 || true
     fi
-    if have pkill; then pkill -x mateinate >/dev/null 2>&1 || true; fi
 
     removed=0
     if [ -f "$plist" ]; then rm -f "$plist"; echo "Removed $plist"; removed=1; fi
@@ -374,6 +387,10 @@ EOF
 install_macos() {
     app_dir="${INSTALL_DIR_OVERRIDE:-$HOME/Applications}"
     app="$app_dir/Mateinate.app"
+    if [ -e "$app" ] || [ -L "$app" ]; then
+        [ ! -L "$app" ] && [ -f "$app/Contents/MacOS/mateinate" ] ||
+            die "refusing to replace or remove an unrelated app: $app"
+    fi
     plist="$HOME/Library/LaunchAgents/io.github.tobiasraabe.mateinate.plist"
 
     have ditto || die "ditto is required on macOS"
@@ -384,18 +401,15 @@ install_macos() {
     [ -x "$src/Contents/MacOS/mateinate" ] || die "Mateinate.app is missing Contents/MacOS/mateinate"
 
     mkdir -p "$app_dir"
-    if [ -e "$app" ]; then
-        rm -rf "$app.new.$$" "$app.old.$$"
-        ditto "$src" "$app.new.$$"
-        mv "$app" "$app.old.$$"
-        mv "$app.new.$$" "$app"
-        rm -rf "$app.old.$$"
-    else
-        ditto "$src" "$app"
+    stage="$(mktemp -d "$app_dir/.mateinate.XXXXXX")"
+    ditto "$src" "$stage/new"
+    if [ -e "$app" ]; then mv "$app" "$stage/old"; fi
+    if ! mv "$stage/new" "$app"; then
+        if [ -d "$stage/old" ]; then mv "$stage/old" "$app"; fi
+        die "could not install $app"
     fi
+    rm -rf "$stage"
 
-    # Ad-hoc signed, not notarized: clear quarantine for this app so Gatekeeper does not block it.
-    if have xattr; then xattr -dr com.apple.quarantine "$app" >/dev/null 2>&1 || true; fi
 
     case "$AUTOSTART" in
         yes)
@@ -461,16 +475,23 @@ install_linux() {
     [ -f "$src/lib/libwgpu_native.so" ] || die "archive is missing lib/libwgpu_native.so"
     [ -f "$src/mateinate" ] || die "archive is missing the mateinate launcher"
 
+    check_linux_target
+    if [ -e "$BIN_DIR/mateinate" ] || [ -L "$BIN_DIR/mateinate" ]; then
+        [ -L "$BIN_DIR/mateinate" ] && [ "$(readlink "$BIN_DIR/mateinate")" = "$install_dir/mateinate" ] ||
+            die "refusing to overwrite an unrelated launcher: $BIN_DIR/mateinate"
+    fi
     parent="$(dirname "$install_dir")"
     mkdir -p "$parent"
-    new_dir="$install_dir.new.$$"
-    old_dir="$install_dir.old.$$"
-    rm -rf "$new_dir" "$old_dir"
-    cp -R "$src" "$new_dir"
-    chmod 0755 "$new_dir/mateinate" "$new_dir/bin/mateinate"
-    if [ -e "$install_dir" ]; then mv "$install_dir" "$old_dir"; fi
-    mv "$new_dir" "$install_dir"
-    rm -rf "$old_dir" 2>/dev/null || true
+    stage="$(mktemp -d "$parent/.mateinate.XXXXXX")"
+    cp -R "$src" "$stage/new"
+    chmod 0755 "$stage/new/mateinate" "$stage/new/bin/mateinate"
+    touch "$stage/new/.mateinate-install"
+    if [ -e "$install_dir" ]; then mv "$install_dir" "$stage/old"; fi
+    if ! mv "$stage/new" "$install_dir"; then
+        if [ -d "$stage/old" ]; then mv "$stage/old" "$install_dir"; fi
+        die "could not install $install_dir"
+    fi
+    rm -rf "$stage"
 
     mkdir -p "$BIN_DIR"
     ln -sfn "$install_dir/mateinate" "$BIN_DIR/mateinate"

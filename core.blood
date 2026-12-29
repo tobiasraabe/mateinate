@@ -200,15 +200,6 @@ pub fn remaining_ns(m: Model, now_ns: u64) -> u64 {
     if now_ns >= m.deadline_ns { 0u64 } else { m.deadline_ns - now_ns }
 }
 
-/// Fraction of the dial still filled, `1.0 -> 0.0` for a timed session. While resting it previews
-/// a full dial; open-ended and resting clock targets keep a full dial.
-pub fn progress(m: Model, now_ns: u64) -> f32 {
-    if !m.active || m.timing is .Open || m.total_ns == 0u64 { return 1.0 }
-    let left = remaining_ns(m, now_ns)
-    let ratio = left.to_f32() / m.total_ns.to_f32()
-    if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
-}
-
 /// Whole seconds left, rounded up so a fresh 30-minute steep reads `30:00` for its first second.
 pub fn remaining_secs(m: Model, now_ns: u64) -> u64 {
     let left = remaining_ns(m, now_ns)
@@ -465,11 +456,10 @@ test "a fresh model previews 30 minutes and holds nothing" {
     assert m.hold is .Rest && m.tone is .Calm
     assert time_label(m, 100u64) == "30:00"
     assert dial_caption(m) == ""
-    assert progress(m, 100u64) == 1.0
     assert status_line(m) == "Nothing is holding your computer awake."
 }
 
-test "starting a finite session sets a deadline and counts down with a draining ring" {
+test "starting a finite session sets a deadline and counts down to zero" {
     let m = Model {}
     let t0: u64 = 1_000_000_000u64
     let moment = Moment { mono_ns: t0 }
@@ -482,8 +472,8 @@ test "starting a finite session sets a deadline and counts down with a draining 
     assert time_label(m, t0 + NS_PER_SECOND) == "29:59"
     assert time_label(m, t0 + 60u64 * NS_PER_SECOND) == "29:00"
     assert dial_caption(m) == ""
-    assert std.f32.abs(progress(m, t0 + 15u64 * NS_PER_MINUTE) - 0.5) < 0.0001
-    assert progress(m, t0 + 30u64 * NS_PER_MINUTE) == 0.0
+    assert remaining_ns(m, t0 + 15u64 * NS_PER_MINUTE) == 15u64 * NS_PER_MINUTE
+    assert remaining_ns(m, t0 + 30u64 * NS_PER_MINUTE) == 0u64 * NS_PER_MINUTE
 }
 
 test "the timer releases once at the deadline and keeps a served count" {
@@ -508,7 +498,6 @@ test "open-ended sessions never expire and display an infinity sign" {
     assert toggle_session(mut m, Moment { mono_ns: t0 }) is .Acquire
     assert m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64 && is_open_ended(m)
     assert time_label(m, t0 + 99_000_000_000_000u64) == "∞"
-    assert progress(m, t0 + 99_000_000_000_000u64) == 1.0
     assert tick(mut m, std.u64.MAX) is .None
     assert m.active && m.served == 0u64
     assert dial_caption(m) == "OPEN-ENDED"
@@ -596,7 +585,6 @@ test "custom hours default to three, preview on the dial and clamp between 1 and
     assert is_custom_hours(m) && m.custom_hours == 3u64
     assert time_label(m, 0u64) == "3:00:00"
     assert dial_caption(m) == ""
-    assert progress(m, 0u64) == 1.0
     for _ in 0..30u64 { let _ = step_hours(mut m, true, Moment {}) }
     assert m.custom_hours == 24u64 && is_custom_hours(m)
     assert time_label(m, 0u64) == "24:00:00"
@@ -619,7 +607,7 @@ test "a custom-hours session starts with exactly that many hours and drains over
     assert m.deadline_ns == t0 + m.total_ns
     assert time_label(m, t0) == "5:00:00"
     assert dial_caption(m) == ""
-    assert std.f32.abs(progress(m, t0 + 90u64 * NS_PER_MINUTE) - 0.7) < 0.0001
+    assert remaining_ns(m, t0 + 90u64 * NS_PER_MINUTE) == 210u64 * NS_PER_MINUTE
     assert tick(mut m, m.deadline_ns) is .Release
     assert m.served == 1u64 && !m.active
 }
@@ -655,7 +643,6 @@ test "awake-until previews a clock time, then counts down to the next occurrence
     assert is_until(m) && m.until_minute == 420u64
     assert time_label(m, 123u64) == "07:00"
     assert dial_caption(m) == "AWAKE UNTIL"
-    assert progress(m, 123u64) == 1.0
     // 22:30 local until 7:00 AM is 8.5 hours.
     let t0: u64 = 5_000_000_000u64
     let moment = Moment { mono_ns: t0, local_sec_of_day: 22u64 * 3600u64 + 30u64 * 60u64 }
@@ -663,8 +650,8 @@ test "awake-until previews a clock time, then counts down to the next occurrence
     assert m.total_ns == 8u64 * 3600u64 * NS_PER_SECOND + 30u64 * NS_PER_MINUTE
     assert time_label(m, t0) == "8:30:00"
     assert dial_caption(m) == "AWAKE UNTIL 07:00"
-    assert std.f32.abs(progress(m, t0 + 255u64 * NS_PER_MINUTE) - 0.5) < 0.001
-    assert std.f32.abs(progress(m, t0 + 425u64 * NS_PER_MINUTE) - 0.16666667) < 0.001
+    assert remaining_ns(m, t0 + 255u64 * NS_PER_MINUTE) == 255u64 * NS_PER_MINUTE
+    assert remaining_ns(m, t0 + 425u64 * NS_PER_MINUTE) == 85u64 * NS_PER_MINUTE
     assert tick(mut m, m.deadline_ns) is .Release
     assert !m.active && time_label(m, m.deadline_ns) == "07:00"
 }

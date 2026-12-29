@@ -8,7 +8,7 @@
 ;     %LOCALAPPDATA%\Programs\Mateinate and registers an uninstall entry under HKCU.
 ;   - CloseApplications uses Restart Manager, but the tray app hides on WM_CLOSE, so [Code] first
 ;     asks the running app to quit via a private window message (clean tray/icon/hold cleanup and
-;     a key single-instance release), with a taskkill fallback for hung or older builds.
+;     a key single-instance release). If it cannot exit, abort the upgrade.
 ;   - The autostart task writes a HKCU Run value; the desktop shortcut is opt-in.
 
 #ifndef AppVersion
@@ -87,6 +87,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#AppName}"; Flags: deletevalue; Tasks: not autostart
 ; HKCU Run entry: starts Mateinate at sign-in for this user only. Removed by task toggle or uninstall.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
@@ -115,7 +116,6 @@ function ShutdownMateinate(): Boolean;
 var
   Wnd: HWND;
   I: Integer;
-  ResultCode: Integer;
 begin
   Result := True;
   Wnd := MateinateWindow();
@@ -132,14 +132,6 @@ begin
     Sleep(100);
   end;
 
-  // A hung process, or a pre-tray build that ignores the private message, still locks
-  // mateinate.exe. Force it closed so upgrade/uninstall can replace the files.
-  Exec('taskkill.exe', '/IM mateinate.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  for I := 1 to 50 do
-  begin
-    if MateinateWindow() = 0 then Exit;
-    Sleep(100);
-  end;
   Result := MateinateWindow() = 0;
 end;
 
@@ -156,8 +148,7 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   // Called before the uninstaller starts its own file-in-use handling.
-  ShutdownMateinate();
-  Result := True;
+  Result := ShutdownMateinate();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -11,3 +11,4 @@
 /dist/
 .DS_Store
 Thumbs.db
+/tools/serra/node_modules/

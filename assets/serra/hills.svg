@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="380" height="160" viewBox="0 0 380 160">
+<path fill="#ed9360" d="M0 56Q61 37 148 87T380 42V160H0"/>
+<path fill="#81904b" d="M0 106Q83 126 222 72T380 48V160H0"/>
+<path fill="#376448" d="M0 65Q86 71 167 115T380 73V160H0"/>
+<path fill="#163e30" d="M0 93Q72 125 180 121T380 105V160H0"/>
+<g fill="#163e30" id="leaves">
+<ellipse cx="15" cy="95" rx="6" ry="29" transform="rotate(-60 15 122)"/>
+<ellipse cx="15" cy="95" rx="6" ry="29" transform="rotate(-30 15 122)"/>
+<ellipse cx="15" cy="95" rx="6" ry="29" transform="rotate(0 15 122)"/>
+<ellipse cx="15" cy="95" rx="6" ry="29" transform="rotate(30 15 122)"/>
+<ellipse cx="15" cy="95" rx="6" ry="29" transform="rotate(60 15 122)"/>
+<ellipse cx="53" cy="95" rx="6" ry="29" transform="rotate(-60 53 122)"/>
+<ellipse cx="53" cy="95" rx="6" ry="29" transform="rotate(-30 53 122)"/>
+<ellipse cx="53" cy="95" rx="6" ry="29" transform="rotate(0 53 122)"/>
+<ellipse cx="53" cy="95" rx="6" ry="29" transform="rotate(30 53 122)"/>
+<ellipse cx="53" cy="95" rx="6" ry="29" transform="rotate(60 53 122)"/>
+<ellipse cx="330" cy="95" rx="6" ry="29" transform="rotate(-60 330 122)"/>
+<ellipse cx="330" cy="95" rx="6" ry="29" transform="rotate(-30 330 122)"/>
+<ellipse cx="330" cy="95" rx="6" ry="29" transform="rotate(0 330 122)"/>
+<ellipse cx="330" cy="95" rx="6" ry="29" transform="rotate(30 330 122)"/>
+<ellipse cx="330" cy="95" rx="6" ry="29" transform="rotate(60 330 122)"/>
+<ellipse cx="372" cy="95" rx="6" ry="29" transform="rotate(-60 372 122)"/>
+<ellipse cx="372" cy="95" rx="6" ry="29" transform="rotate(-30 372 122)"/>
+<ellipse cx="372" cy="95" rx="6" ry="29" transform="rotate(0 372 122)"/>
+<ellipse cx="372" cy="95" rx="6" ry="29" transform="rotate(30 372 122)"/>
+<ellipse cx="372" cy="95" rx="6" ry="29" transform="rotate(60 372 122)"/>
+</g>
+</svg>

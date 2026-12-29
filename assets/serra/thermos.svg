@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="100" viewBox="0 0 60 100">
+<defs><linearGradient id="steel"><stop stop-color="#21463c"/><stop offset=".38" stop-color="#60947b"/><stop offset=".6" stop-color="#346550"/><stop offset="1" stop-color="#153b32"/></linearGradient></defs>
+<g id="flask">
+  <path d="M34 22Q59 13 54 41L48 60H35" stroke="#16382e" stroke-width="7" fill="none"/>
+  <rect x="4" y="12" width="36" height="84" rx="11" fill="url(#steel)" stroke="#16382e" stroke-width="2"/>
+  <path fill="#143d31" d="M0 0h37v13H7V5H0Z"/>
+  <path stroke="#ffda88" stroke-width="4" d="M6 15h32M6 86h32"/>
+  <path fill="#ffda88" d="M22 62q-18-14 3-25 9 14-3 25"/>
+ </g>
+</svg>
