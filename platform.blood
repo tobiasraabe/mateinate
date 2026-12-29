@@ -1,0 +1,205 @@
+/// Platform layer for Mateinate.
+///
+/// Windows calls `SetThreadExecutionState` directly. macOS spawns a detached `caffeinate -w
+/// <our pid>` helper; Linux spawns a detached `systemd-inhibit` helper that exits on its own if
+/// Mateinate disappears. The pure state lives in `core.blood`; this file only performs effects.
+namespace mateinate
+
+/// Kernel32's power request. Compiled only into Windows builds (`@target`) and resolved from the
+/// package manifest's `Ffi.symbols`.
+@target(os = "windows")
+pub extern service WinPower {
+    fn set_thread_execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
+}
+
+const ES_CONTINUOUS: u32 = 0x80000000u32
+const ES_SYSTEM_REQUIRED: u32 = 0x00000001u32
+const ES_DISPLAY_REQUIRED: u32 = 0x00000002u32
+
+/// Reads both clocks the session rules need: monotonic nanoseconds for countdowns and the local
+/// wall clock for "awake until" targets. Falls back to UTC if the OS cannot report a local zone.
+pub fn now_moment() -> Moment needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let local = try {
+        std.time.local(wall)?
+    } catch {
+        std.sys.IoError { .. } => std.time.utc(wall),
+    }
+    let hour: u64 = local.time.hour.to_u64()
+    let minute: u64 = local.time.minute.to_u64()
+    let second: u64 = local.time.second.to_u64()
+    Moment {
+        mono_ns: std.perf.now_ns()
+        local_sec_of_day: hour * 3600u64 + minute * 60u64 + second
+        subsec_ns: local.time.nano.to_u64()
+    }
+}
+
+fn win_set_state(flags: u32) -> bool needs { WinPower } {
+    WinPower.set_thread_execution_state(flags) != 0u32
+}
+
+/// The Windows request bits for one session: `ES_SYSTEM_REQUIRED` keeps the machine working
+/// (so the network stack and Wi-Fi stay up), while `ES_DISPLAY_REQUIRED` is layered on only when
+/// the user explicitly wants the screen kept on. `ES_CONTINUOUS` makes the request persistent.
+fn windows_flags(display: bool) -> u32 {
+    ES_CONTINUOUS | ES_SYSTEM_REQUIRED | (if display { ES_DISPLAY_REQUIRED } else { 0u32 })
+}
+
+/// Windows: ask the OS to keep the system awake (and the display too while `display` is on).
+/// `ES_CONTINUOUS` makes the request persistent until the next call clears it.
+fn acquire_windows(mut m: Model) needs { WinPower } {
+    let flags: u32 = windows_flags(m.display)
+    if win_set_state(flags) {
+        attach_hold(mut m, .Windows, 0u32)
+    } else {
+        fail_acquire(mut m, "Windows refused the power request. Try again.")
+    }
+}
+
+fn release_windows() needs { WinPower } {
+    let _ = win_set_state(ES_CONTINUOUS)
+}
+
+/// Options for a hidden helper that must outlive this call but not this app.
+fn detached_options() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: true,
+    }
+}
+
+/// Spawns `cmd` in its own session and immediately disowns the handle, returning the helper PID.
+/// On error the linear child handle is aborted and a short, UI-friendly message is returned.
+fn spawn_detached(cmd: std.sys.Command, failure: str) -> Result<u32, str> needs { std.sys.Process } {
+    let child: std.sys.IoChild = try {
+        std.sys.spawn_io(cmd, detached_options())?
+    } catch {
+        std.sys.IoError { .. } => return .Err { error: failure.clone() },
+    }
+    match child.detach() {
+        .Ok { value } => {
+            if value == 0u32 {
+                .Err { error: failure.clone() }
+            } else {
+                .Ok { value }
+            }
+        },
+        .Err { error: detach_error } => {
+            let std.sys.IoDetachError { child, error: _ } = detach_error
+            child.abort()
+            .Err { error: failure.clone() }
+        },
+    }
+}
+
+/// macOS: `caffeinate -dims -w <pid>` holds display/idle/disk/system assertions while Mateinate
+/// lives. `-w` makes the helper exit by itself if the app crashes or is killed, and killing the
+/// helper releases the assertions immediately when the user stops or toggles display scope.
+fn acquire_macos(mut m: Model) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/usr/bin/caffeinate")
+    if m.display { std.sys.arg(mut cmd, "-d") }
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "-m")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "${std.sys.Process.pid().to_u64()}")
+    match spawn_detached(cmd, "Could not start caffeinate. Check /usr/bin/caffeinate.") {
+        .Ok { value } => attach_hold(mut m, .Caffeinate, value),
+        .Err { error } => fail_acquire(mut m, error),
+    }
+}
+
+const LINUX_WATCHDOG: str = r"while kill -0 $1 2>/dev/null; do sleep 2; done"
+
+/// Linux: `systemd-inhibit --mode=block` holds a logind inhibitor for as long as its child runs.
+/// The child is a tiny POSIX `sh` loop that exits within two seconds of Mateinate disappearing,
+/// so an abnormal exit never leaves the machine permanently awake. `--what` includes `idle` only
+/// while the display-awake option is on.
+fn acquire_linux(mut m: Model) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("systemd-inhibit")
+    std.sys.arg(mut cmd, "--what=${if m.display { "idle:sleep" } else { "sleep" }}")
+    std.sys.arg(mut cmd, "--who=Mateinate")
+    std.sys.arg(mut cmd, "--why=Keeping the mate warm")
+    std.sys.arg(mut cmd, "--mode=block")
+    std.sys.arg(mut cmd, "/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, LINUX_WATCHDOG)
+    std.sys.arg(mut cmd, "mateinate")
+    std.sys.arg(mut cmd, "${std.sys.Process.pid().to_u64()}")
+    match spawn_detached(cmd, "systemd-inhibit not found. Install systemd to continue.") {
+        .Ok { value } => attach_hold(mut m, .Systemd, value),
+        .Err { error } => fail_acquire(mut m, error),
+    }
+}
+
+/// Stops any hold currently recorded on `m`. Safe to call when nothing is held. Does not change
+/// copy or tone.
+fn drop_current(mut m: Model) needs { WinPower, std.sys.Process } {
+    if m.hold is .Rest { return }
+    if std.os.target() is .Windows {
+        release_windows()
+    } else if std.os.target() is .MacOs | .Linux {
+        if m.helper_pid > 0u32 {
+            let _ = try {
+                std.sys.Process.kill(m.helper_pid.to_u64(), 15i32)?
+                true
+            } catch {
+                std.os.Errno { .. } => false,
+            }
+        }
+    }
+}
+
+/// Performs the platform work requested by a pure core transition.
+pub fn apply_wake_cmd(mut m: Model, cmd: WakeCmd) needs { WinPower, std.sys.Process } {
+    match cmd {
+        .None => {},
+        .Release => {
+            drop_current(mut m)
+            release_done(mut m)
+        },
+        .Acquire => {
+            // A display-scope toggle while active re-enters here; drop the old hold first.
+            drop_current(mut m)
+            if std.os.target() is .Windows {
+                acquire_windows(mut m)
+            } else if std.os.target() is .MacOs {
+                acquire_macos(mut m)
+            } else if std.os.target() is .Linux {
+                acquire_linux(mut m)
+            } else {
+                fail_acquire(mut m, "Mateinate cannot keep this target awake.")
+            }
+        },
+    }
+}
+
+test "Windows power flags keep the system awake and add the display only on request" {
+    let system_only = windows_flags(false)
+    assert (system_only & ES_CONTINUOUS) != 0u32
+    assert (system_only & ES_SYSTEM_REQUIRED) != 0u32
+    assert (system_only & ES_DISPLAY_REQUIRED) == 0u32
+    let with_display = windows_flags(true)
+    assert (with_display & ES_CONTINUOUS) != 0u32
+    assert (with_display & ES_SYSTEM_REQUIRED) != 0u32
+    assert (with_display & ES_DISPLAY_REQUIRED) != 0u32
+    assert with_display == (system_only | ES_DISPLAY_REQUIRED)
+}
+
+test "Windows accepts a continuous power request and releases it" {
+    if std.os.target() is .Windows {
+        provide { WinPower } {
+            assert win_set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            assert win_set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+            assert win_set_state(ES_CONTINUOUS)
+        }
+    } else {
+        assert !(std.os.target() is .Windows)
+    }
+}
+

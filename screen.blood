@@ -1,0 +1,1385 @@
+/// Mateinate's window: a traditional mate / chimarrao dial, three explicit timing modes
+/// (Quick / Hours / Until), the optional screen-awake layer, and an icon-matched palette.
+namespace mateinate
+
+pub const WIN_TITLE: str = "Mateinate"
+pub const WIN_W: f32 = 520.0
+pub const WIN_H: f32 = 668.0
+pub const TICK_MS: i64 = 200
+pub const ANIM_TICK_MS: i64 = 16
+pub const WHEEL_STEP_PT: f32 = 20.0
+
+/// Chimarrao pour / drain timings in nanoseconds.
+pub const POUR_NS: u64 = 2_000_000_000u64
+pub const DRAIN_NS: u64 = 900_000_000u64
+const POUR_SLIDE_NS: u64 = 420_000_000u64
+const POUR_TILT_START_NS: u64 = 380_000_000u64
+const POUR_TILT_DUR_NS: u64 = 280_000_000u64
+const POUR_UNTILT_START_NS: u64 = 1_500_000_000u64
+const POUR_UNTILT_DUR_NS: u64 = 260_000_000u64
+const POUR_STREAM_START_NS: u64 = 560_000_000u64
+const POUR_STREAM_RISE_NS: u64 = 160_000_000u64
+const POUR_STREAM_FALL_START_NS: u64 = 1_330_000_000u64
+const POUR_STREAM_FALL_NS: u64 = 220_000_000u64
+const POUR_WATER_START_NS: u64 = 600_000_000u64
+const POUR_WATER_END_NS: u64 = 1_500_000_000u64
+const DRAIN_THERMOS_NS: u64 = 380_000_000u64
+
+@derive(Eq, Show)
+pub enum Msg {
+    Toggle,
+    Preset(u64),
+    Open,
+    ModeQuick,
+    ModeHours,
+    ModeUntil,
+    HoursEarlier,
+    HoursLater,
+    HoursEdited(str),
+    WheelHours(f32),
+    HourEdited(str),
+    WheelHour(f32),
+    MinuteEdited(str),
+    WheelMinute(f32),
+    ToggleDisplay,
+    Tick(u64),
+    AnimTick(u64),
+    Quit,
+}
+
+/// UI state around the pure session model. `epoch` invalidates stale timer and animation
+/// callbacks: every start, stop, timing change, display re-acquire, or text edit bumps it.
+/// The drafts keep what is literally in the editable fields while the model always holds the
+/// last valid value; wheel accumulators make trackpad scrolling step cleanly.
+pub struct AppState {
+    model: Model = Model {}
+    epoch: u64 = 0u64
+    hours_draft: str = "3"
+    hour_draft: str = "07"
+    minute_draft: str = "00"
+    hours_wheel_acc: f32 = 0.0
+    hour_wheel_acc: f32 = 0.0
+    minute_wheel_acc: f32 = 0.0
+    /// Chimarrao water animation: start timestamp, water level at that start, and target state.
+    /// `pour_start_ns == 0` means steady state (water 0 when resting, 1 when active).
+    pour_start_ns: u64 = 0u64
+    pour_from_water: f32 = 0.0
+    pour_to_active: bool = false
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers for the editable fields
+// ---------------------------------------------------------------------------
+
+/// Keeps only ASCII digits from `text`, up to `max_len` characters.
+pub fn digits_only(text: str, max_len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(max_len)
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    for b in bytes {
+        if b >= 48u8 && b <= 57u8 && out.len() < max_len {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn parse_small(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0u64
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "${n}" }
+}
+
+/// Rewrites all editable drafts from the model's valid values. Called when leaving a field's
+/// context (tab switch, Start/Stop) so partial or out-of-range text never lingers.
+pub fn sync_drafts(mut s: AppState) {
+    s.hours_draft = "${s.model.custom_hours}"
+    s.hour_draft = pad2(until_hour(s.model.until_minute))
+    s.minute_draft = pad2(until_minute_part(s.model.until_minute))
+}
+
+/// Applies a typed custom-hours value when it is a valid 1–24 integer.
+pub fn edit_hours(mut s: AppState, text: str, moment: Moment) {
+    let clean = digits_only(text, 2u64)
+    s.hours_draft = clean.clone()
+    if clean.len() > 0u64 {
+        let n = parse_small(clean)
+        if n >= MIN_CUSTOM_HOURS && n <= MAX_CUSTOM_HOURS {
+            set_hours(mut s.model, n, moment)
+        }
+    }
+}
+
+/// Applies the hour and minute drafts when both form a valid 24-hour time.
+priv fn apply_time_drafts(mut s: AppState, moment: Moment) {
+    if s.hour_draft.len() == 0u64 || s.minute_draft.len() == 0u64 { return }
+    let h = parse_small(s.hour_draft)
+    let mi = parse_small(s.minute_draft)
+    if h <= 23u64 && mi <= 59u64 {
+        set_until(mut s.model, until_from_parts(h, mi), moment)
+    }
+}
+
+pub fn edit_hour(mut s: AppState, text: str, moment: Moment) {
+    s.hour_draft = digits_only(text, 2u64)
+    apply_time_drafts(mut s, moment)
+}
+
+pub fn edit_minute(mut s: AppState, text: str, moment: Moment) {
+    s.minute_draft = digits_only(text, 2u64)
+    apply_time_drafts(mut s, moment)
+}
+
+/// Mode-tab selection: 0 = Quick, 1 = Hours, 2 = Until. Drafts normalize before switching.
+pub fn choose_mode(mut s: AppState, mode: u8, moment: Moment) -> WakeCmd {
+    sync_drafts(mut s)
+    match mode {
+        0u8 => select_quick(mut s.model, moment),
+        1u8 => select_hours(mut s.model, moment),
+        2u8 => select_until(mut s.model, moment),
+        _ => .None,
+    }
+}
+
+/// Nudges the editable hour value by one, clamps it, and rewrites the draft.
+pub fn nudge_hours(mut s: AppState, later: bool, moment: Moment) {
+    let _ = step_hours(mut s.model, later, moment)
+    sync_drafts(mut s)
+}
+
+/// Wheel over the Hours tile: trackpad deltas accumulate to one step; a discrete mouse-wheel
+/// detent steps once. Scrolling up increases the number, scrolling down decreases it.
+pub fn wheel_hours(mut s: AppState, dy: f32, moment: Moment) {
+    if !(dy != 0.0) { return }
+    s.hours_wheel_acc += dy
+    if s.hours_wheel_acc <= 0.0 - WHEEL_STEP_PT {
+        s.hours_wheel_acc = 0.0
+        nudge_hours(mut s, true, moment)
+    } else if s.hours_wheel_acc >= WHEEL_STEP_PT {
+        s.hours_wheel_acc = 0.0
+        nudge_hours(mut s, false, moment)
+    }
+}
+
+/// Wheel over the 24-hour field increments/decrements the stored target and normalizes drafts.
+/// Hours wrap `23 -> 00` going up and `00 -> 23` going down.
+pub fn wheel_hour(mut s: AppState, dy: f32, moment: Moment) {
+    if !(dy != 0.0) { return }
+    s.hour_wheel_acc += dy
+    let up = s.hour_wheel_acc <= 0.0 - WHEEL_STEP_PT
+    let down = s.hour_wheel_acc >= WHEEL_STEP_PT
+    if !up && !down { return }
+    s.hour_wheel_acc = 0.0
+    let h = until_hour(s.model.until_minute)
+    let mi = until_minute_part(s.model.until_minute)
+    let next_h: u64 = if up { (h + 1u64) % 24u64 } else { (h + 23u64) % 24u64 }
+    set_until(mut s.model, until_from_parts(next_h, mi), moment)
+    s.hour_draft = pad2(next_h)
+    s.minute_draft = pad2(mi)
+}
+
+/// Wheel over the minute field adjusts the stored target by one minute, wrapping `59 <-> 00`.
+pub fn wheel_minute(mut s: AppState, dy: f32, moment: Moment) {
+    if !(dy != 0.0) { return }
+    s.minute_wheel_acc += dy
+    let up = s.minute_wheel_acc <= 0.0 - WHEEL_STEP_PT
+    let down = s.minute_wheel_acc >= WHEEL_STEP_PT
+    if !up && !down { return }
+    s.minute_wheel_acc = 0.0
+    let h = until_hour(s.model.until_minute)
+    let mi = until_minute_part(s.model.until_minute)
+    let next_mi: u64 = if up { (mi + 1u64) % 60u64 } else { (mi + 59u64) % 60u64 }
+    set_until(mut s.model, until_from_parts(h, next_mi), moment)
+    s.hour_draft = pad2(h)
+    s.minute_draft = pad2(next_mi)
+}
+
+// ---------------------------------------------------------------------------
+// Chimarrao water animation (pure pose math; painting lives below)
+// ---------------------------------------------------------------------------
+
+/// What the scene painter needs for one frame: water inside the gourd (`0..1`), how far the
+/// gourd has slid left for the thermos (`0..1`), thermos presence (`0..1`), pour tilt (`0..1`)
+/// and stream strength (`0..1`).
+@derive(Copy, Eq, Show)
+pub struct ScenePose {
+    water: f32
+    gourd_shift: f32
+    thermos: f32
+    tilt: f32
+    stream: f32
+}
+
+priv fn smooth01(x: f32) -> f32 {
+    let t = ui.clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn ramp(elapsed: u64, start: u64, duration: u64) -> f32 {
+    if duration == 0u64 || elapsed <= start { return 0.0 }
+    if elapsed >= start + duration { return 1.0 }
+    (elapsed - start).to_f32() / duration.to_f32()
+}
+
+/// Water currently in the gourd. Steady resting is dry (`0`), steady active is full (`1`).
+/// A running transition blends from `pour_from_water` toward the target with smoothstep timing.
+pub fn water_level(s: AppState, now_ns: u64) -> f32 {
+    let target: f32 = if s.model.active { 1.0 } else { 0.0 }
+    if s.pour_start_ns == 0u64 { return target }
+    let elapsed: u64 = if now_ns > s.pour_start_ns { now_ns - s.pour_start_ns } else { 0u64 }
+    if s.pour_to_active {
+        let t = smooth01(ramp(elapsed, POUR_WATER_START_NS, POUR_WATER_END_NS - POUR_WATER_START_NS))
+        s.pour_from_water + (1.0 - s.pour_from_water) * t
+    } else {
+        let t = smooth01(ramp(elapsed, 0u64, DRAIN_NS))
+        s.pour_from_water * (1.0 - t)
+    }
+}
+
+/// Whether the active fill/drain animation still needs animation ticks.
+pub fn anim_running(s: AppState, now_ns: u64) -> bool {
+    if s.pour_start_ns == 0u64 { return false }
+    let duration = if s.pour_to_active { POUR_NS } else { DRAIN_NS }
+    now_ns < s.pour_start_ns + duration
+}
+
+/// Begins a fill (to active) or drain (to inactive) from `from_water`, the level that was on
+/// screen just before the state changed. Callers capture that level before flipping `active` or
+/// before a failed re-acquire unwinds an active session.
+pub fn start_water_anim(mut s: AppState, now_ns: u64, to_active: bool, from_water: f32) {
+    let current = ui.clamp01(from_water)
+    if to_active {
+        if current < 0.999 {
+            s.pour_start_ns = now_ns
+            s.pour_from_water = current
+            s.pour_to_active = true
+        } else {
+            s.pour_start_ns = 0u64
+            s.pour_from_water = 1.0
+            s.pour_to_active = true
+        }
+    } else {
+        if current > 0.001 {
+            s.pour_start_ns = now_ns
+            s.pour_from_water = current
+            s.pour_to_active = false
+        } else {
+            s.pour_start_ns = 0u64
+            s.pour_from_water = 0.0
+            s.pour_to_active = false
+        }
+    }
+}
+
+/// Pose at `now_ns`: slide in -> tilt -> pour -> tilt back -> stay upright; on deactivation the
+/// thermos withdraws while the water drains out and the gourd glides back to center.
+pub fn scene_pose(s: AppState, now_ns: u64) -> ScenePose {
+    let water = water_level(s, now_ns)
+    if s.pour_start_ns == 0u64 {
+        if s.model.active {
+            return ScenePose { water: 1.0, gourd_shift: 1.0, thermos: 1.0, tilt: 0.0, stream: 0.0 }
+        }
+        return ScenePose { water: 0.0, gourd_shift: 0.0, thermos: 0.0, tilt: 0.0, stream: 0.0 }
+    }
+    let elapsed: u64 = if now_ns > s.pour_start_ns { now_ns - s.pour_start_ns } else { 0u64 }
+    if s.pour_to_active {
+        let slide = smooth01(ramp(elapsed, 0u64, POUR_SLIDE_NS))
+        let tilt_in = smooth01(ramp(elapsed, POUR_TILT_START_NS, POUR_TILT_DUR_NS))
+        let tilt_out = smooth01(ramp(elapsed, POUR_UNTILT_START_NS, POUR_UNTILT_DUR_NS))
+        let tilt = tilt_in * (1.0 - tilt_out)
+        let stream_in = smooth01(ramp(elapsed, POUR_STREAM_START_NS, POUR_STREAM_RISE_NS))
+        let stream_out = 1.0 - smooth01(ramp(elapsed, POUR_STREAM_FALL_START_NS, POUR_STREAM_FALL_NS))
+        let stream = std.num.min<f32>(stream_in, stream_out)
+        ScenePose { water, gourd_shift: slide, thermos: slide, tilt, stream }
+    } else {
+        let thermos = 1.0 - smooth01(ramp(elapsed, 0u64, DRAIN_THERMOS_NS))
+        let glide = 1.0 - smooth01(ramp(elapsed, 0u64, DRAIN_NS))
+        ScenePose { water, gourd_shift: glide, thermos, tilt: 0.0, stream: 0.0 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Palette: bottle-glass greens, warm mate-label yellow, cream paper, terracotta.
+// ---------------------------------------------------------------------------
+
+priv fn c_bg() -> ui.Color { ui.Color.from_rgb(0x06120Eu32, 1.0) }
+priv fn c_bg_deep() -> ui.Color { ui.Color.from_rgb(0x030A08u32, 1.0) }
+priv fn c_hero_top() -> ui.Color { ui.Color.from_rgb(0x184231u32, 1.0) }
+priv fn c_hero_bot() -> ui.Color { ui.Color.from_rgb(0x0A2118u32, 1.0) }
+priv fn c_surface() -> ui.Color { ui.Color.from_rgb(0x0D241Bu32, 1.0) }
+priv fn c_surface_hi() -> ui.Color { ui.Color.from_rgb(0x14382Au32, 1.0) }
+priv fn c_surface_lo() -> ui.Color { ui.Color.from_rgb(0x0A1C15u32, 1.0) }
+priv fn c_field() -> ui.Color { ui.Color.from_rgb(0x06140Fu32, 1.0) }
+priv fn c_line() -> ui.Color { ui.Color.from_rgb(0x2F604Au32, 1.0) }
+priv fn c_line_soft() -> ui.Color { ui.Color.from_rgb(0x1E4535u32, 1.0) }
+priv fn c_cream() -> ui.Color { ui.Color.from_rgb(0xF4EAD0u32, 1.0) }
+priv fn c_cream_hi() -> ui.Color { ui.Color.from_rgb(0xFFF7E2u32, 1.0) }
+priv fn c_cream_dim() -> ui.Color { ui.Color.from_rgb(0xCFC4A9u32, 1.0) }
+priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0xA6B8ABu32, 1.0) }
+priv fn c_faint() -> ui.Color { ui.Color.from_rgb(0x708B7Bu32, 1.0) }
+priv fn c_amber() -> ui.Color { ui.Color.from_rgb(0xF6C744u32, 1.0) }
+priv fn c_amber_hi() -> ui.Color { ui.Color.from_rgb(0xFFE07Au32, 1.0) }
+priv fn c_amber_lo() -> ui.Color { ui.Color.from_rgb(0xD8A52Bu32, 1.0) }
+priv fn c_red() -> ui.Color { ui.Color.from_rgb(0xE85C3Au32, 1.0) }
+priv fn c_red_soft() -> ui.Color { ui.Color.from_rgb(0xFFB6A2u32, 1.0) }
+priv fn c_green() -> ui.Color { ui.Color.from_rgb(0x94D47Eu32, 1.0) }
+priv fn c_wet_green() -> ui.Color { ui.Color.from_rgb(0x4E9B55u32, 1.0) }
+priv fn c_ink() -> ui.Color { ui.Color.from_rgb(0x0B1D16u32, 1.0) }
+priv fn c_water() -> ui.Color { ui.Color.from_rgb(0xFFD76Au32, 1.0) }
+priv fn c_water_hi() -> ui.Color { ui.Color.from_rgb(0xFFF3C4u32, 1.0) }
+priv fn c_thermos() -> ui.Color { ui.Color.from_rgb(0x2E7A5Bu32, 1.0) }
+priv fn c_thermos_hi() -> ui.Color { ui.Color.from_rgb(0x74CBA2u32, 1.0) }
+priv fn c_steel() -> ui.Color { ui.Color.from_rgb(0xDCE7E2u32, 1.0) }
+
+priv fn status_badge_label(m: Model) -> str {
+    if m.active {
+        "ACTIVE"
+    } else if m.tone is .Good {
+        "DONE"
+    } else {
+        "READY"
+    }
+}
+
+priv fn status_tone_color(m: Model) -> ui.Color {
+    if m.tone is .Warn {
+        c_red()
+    } else if m.tone is .Good {
+        c_green()
+    } else if m.active {
+        c_amber()
+    } else {
+        c_faint()
+    }
+}
+
+priv fn status_ink(m: Model) -> ui.Color {
+    if m.active {
+        c_amber_hi()
+    } else if m.tone is .Good {
+        c_green()
+    } else if m.tone is .Warn {
+        c_red_soft()
+    } else {
+        c_cream_dim()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canvas art: brand mark, gourd, dial ring, display glyph.
+// ---------------------------------------------------------------------------
+
+/// Clockwise triangle fan in y-down canvas coordinates (matches `tri_solid` winding used by ui).
+priv fn fill_circle(mut c: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32, ink: ui.Color, segs: u64) {
+    for i in 0..segs {
+        let a0: f32 = motion.TAU * i.to_f32() / segs.to_f32()
+        let a1: f32 = motion.TAU * (i + 1u64).to_f32() / segs.to_f32()
+        let p0 = ui.canvas.Pt.new(center.x + std.f32.cos(a0) * radius, center.y + std.f32.sin(a0) * radius)
+        let p1 = ui.canvas.Pt.new(center.x + std.f32.cos(a1) * radius, center.y + std.f32.sin(a1) * radius)
+        ui.canvas.Ctx.tri_solid(mut c, center, p0, p1, ink, 0u32)
+    }
+}
+
+priv fn dot_stroke(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, width: f32, ink: ui.Color) {
+    ui.canvas.Ctx.line(mut c, at, ui.canvas.Pt.new(at.x + 0.2, at.y), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+}
+
+/// The brand square: a dark gourd and straw stamped on the label-yellow tile. Mirrors the app icon.
+priv fn paint_mark(mut c: ui.canvas.Ctx) {
+    let bg = c_amber()
+    let ink = c_ink()
+    fill_circle(mut c, ui.canvas.Pt.new(18.0, 25.0), 10.4, ink, 22u64)
+    fill_circle(mut c, ui.canvas.Pt.new(18.0, 15.0), 5.8, ink, 16u64)
+    fill_circle(mut c, ui.canvas.Pt.new(18.0, 14.6), 3.4, bg, 12u64)
+    fill_circle(mut c, ui.canvas.Pt.new(18.0, 15.8), 2.1, c_green(), 10u64)
+    fill_circle(mut c, ui.canvas.Pt.new(13.4, 27.6), 1.8, c_red(), 8u64)
+    ui.canvas.Ctx.line(
+        mut c,
+        ui.canvas.Pt.new(19.6, 18.0),
+        ui.canvas.Pt.new(32.0, 6.2),
+        ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND },
+    )
+    dot_stroke(mut c, ui.canvas.Pt.new(32.0, 6.2), 3.7, c_red())
+}
+
+priv fn thermos_pt(px: f32, py: f32, angle: f32, lx: f32, ly: f32) -> ui.canvas.Pt {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    ui.canvas.Pt.new(px + lx * c - ly * s, py + lx * s + ly * c)
+}
+
+priv fn thermos_line(mut c: ui.canvas.Ctx, px: f32, py: f32, angle: f32, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    ui.canvas.Ctx.line(
+        mut c,
+        thermos_pt(px, py, angle, x0, y0),
+        thermos_pt(px, py, angle, x1, y1),
+        ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND },
+    )
+}
+
+/// The Brazilian hot-water thermos: deep green body with an amber band, steel neck,
+/// side handle and dark push-button spout. It slides in from the right, tilts to pour, then
+/// settles upright beside the gourd.
+priv fn paint_thermos(mut c: ui.canvas.Ctx, pose: ScenePose) {
+    if pose.thermos <= 0.01 { return }
+    let tilt = pose.tilt
+    let angle: f32 = -0.8 * tilt
+    let px: f32 = 133.0 - 14.0 * tilt + (1.0 - pose.thermos) * 40.0
+    let py: f32 = 57.0 - 27.0 * tilt
+    // Handle on the right side.
+    let h0 = thermos_pt(px, py, angle, 9.0, -10.0)
+    let h1 = thermos_pt(px, py, angle, 16.0, -5.0)
+    let h2 = thermos_pt(px, py, angle, 16.0, 7.0)
+    let h3 = thermos_pt(px, py, angle, 9.0, 12.0)
+    let handle = ui.canvas.StrokeStyle { width: 3.2, ink: c_steel(), caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, h0, h1, handle)
+    ui.canvas.Ctx.line(mut c, h1, h2, handle)
+    ui.canvas.Ctx.line(mut c, h2, h3, handle)
+    // Body, base, sheen and the amber label band.
+    thermos_line(mut c, px, py, angle, 0.0, -20.0, 0.0, 18.0, 20.0, c_thermos())
+    thermos_line(mut c, px, py, angle, -6.0, 20.0, 6.0, 20.0, 5.0, c_ink())
+    let sheen = ui.Color.with_alpha(c_thermos_hi(), 0.8)
+    thermos_line(mut c, px, py, angle, -5.0, -15.0, -5.0, 10.0, 2.2, sheen)
+    thermos_line(mut c, px, py, angle, -8.0, -3.0, 8.0, -3.0, 3.0, c_amber())
+    // Steel shoulder, neck, cup and push-button spout.
+    thermos_line(mut c, px, py, angle, -5.0, -27.0, 5.0, -27.0, 5.0, c_steel())
+    thermos_line(mut c, px, py, angle, 0.0, -33.0, 0.0, -24.0, 11.0, c_steel())
+    thermos_line(mut c, px, py, angle, -8.0, -37.0, 4.0, -37.0, 6.0, c_ink())
+    thermos_line(mut c, px, py, angle, -6.0, -38.0, -16.0, -35.0, 4.5, c_ink())
+    dot_stroke(mut c, thermos_pt(px, py, angle, 4.0, -39.0), 4.6, c_red())
+}
+
+/// The full scene in one 170x90 canvas: gourd (dry or filled with golden water, wet mate heap,
+/// ripple, steam and bubbles) plus the thermos pouring a hot stream into it.
+priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
+    let water = ui.clamp01(pose.water)
+    let gx: f32 = 85.0 - 27.0 * ui.clamp01(pose.gourd_shift)
+    let rim = ui.canvas.Pt.new(gx - 3.0, 30.2)
+    let body_ink = ui.Color.mix_srgb(c_amber(), c_amber_hi(), water)
+    let heap_ink = ui.Color.mix_srgb(c_green(), c_wet_green(), water)
+
+    // Thermos first, then the stream, then the gourd contents in front of the landing point.
+    paint_thermos(mut c, pose)
+    if pose.stream > 0.01 && pose.thermos > 0.2 {
+        let tilt = pose.tilt
+        let angle: f32 = -0.8 * tilt
+        let px: f32 = 133.0 - 14.0 * tilt + (1.0 - pose.thermos) * 40.0
+        let py: f32 = 57.0 - 27.0 * tilt
+        let tip = thermos_pt(px, py, angle, -16.0, -35.0)
+        let target = ui.canvas.Pt.new(gx - 3.0, 28.2)
+        let ctrl = ui.canvas.Pt.new(tip.x - 10.0, tip.y + 1.5)
+        let s = ui.clamp01(pose.stream)
+        let stream_ink = ui.Color.with_alpha(c_water(), 0.92 * s)
+        ui.canvas.Ctx.quad_bezier(mut c, tip, ctrl, target, ui.canvas.StrokeStyle {
+            width: 3.0 + 1.8 * s, ink: stream_ink, caps: ui.CAP_ROUND,
+        })
+        let glint_ink = ui.Color.with_alpha(c_water_hi(), 0.9 * s)
+        ui.canvas.Ctx.quad_bezier(mut c, ui.canvas.Pt.new(tip.x - 0.6, tip.y - 0.6), ctrl, target, ui.canvas.StrokeStyle {
+            width: 1.2 + 0.5 * s, ink: glint_ink, caps: ui.CAP_ROUND,
+        })
+        dot_stroke(mut c, target, 5.6 * (0.4 + 0.6 * s), ui.Color.with_alpha(c_water_hi(), 0.85 * s))
+    }
+
+    // Steam wisps drift on GPU paint frames once hot water is in the gourd.
+    if water > 0.25 {
+        let steam_amt = (water - 0.25) / 0.75
+        let steam1 = ui.canvas.StrokeStyle {
+            width: 1.8
+            ink: ui.Color.with_alpha(c_cream(), 0.42 * steam_amt)
+            caps: ui.CAP_ROUND
+            drift: .Breathe { period_ns: 1_700_000_000u64, low: 0.25 }
+        }
+        ui.canvas.Ctx.quad_bezier(
+            mut c,
+            ui.canvas.Pt.new(gx - 8.0, 21.0),
+            ui.canvas.Pt.new(gx - 15.0, 13.0),
+            ui.canvas.Pt.new(gx - 6.0, 5.0),
+            steam1,
+        )
+        let steam2 = ui.canvas.StrokeStyle {
+            width: 1.6
+            ink: ui.Color.with_alpha(c_cream(), 0.34 * steam_amt)
+            caps: ui.CAP_ROUND
+            drift: .Breathe { period_ns: 2_100_000_000u64, low: 0.2 }
+        }
+        ui.canvas.Ctx.quad_bezier(
+            mut c,
+            ui.canvas.Pt.new(gx + 2.0, 20.0),
+            ui.canvas.Pt.new(gx + 9.0, 12.0),
+            ui.canvas.Pt.new(gx + 2.0, 3.0),
+            steam2,
+        )
+    }
+
+    // Gourd body and neck; richer color once wet.
+    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 52.0), 25.0, body_ink, 22u64)
+    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 28.0), 13.4, body_ink, 14u64)
+    // Dark rim, then golden water filling the opening, with the mate heap partly submerged.
+    fill_circle(mut c, rim, 10.0, c_ink(), 12u64)
+    if water > 0.01 {
+        fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 30.4), 4.0 + 5.4 * water, c_water(), 10u64)
+    }
+    let heap_y: f32 = 31.8 + 0.3 * water
+    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, heap_y), 6.3 - 1.4 * water, heap_ink, 10u64)
+    let leaf_ink = ui.Color.mix_srgb(c_amber_hi(), c_water_hi(), water)
+    dot_stroke(mut c, ui.canvas.Pt.new(gx - 7.2, heap_y - 0.6), 2.0, leaf_ink)
+    dot_stroke(mut c, ui.canvas.Pt.new(gx + 1.0, heap_y - 0.6), 2.0, leaf_ink)
+    // Bombilla leaning out to the upper right, with its little mouthpiece.
+    ui.canvas.Ctx.line(
+        mut c,
+        ui.canvas.Pt.new(gx, 35.0),
+        ui.canvas.Pt.new(gx + 27.0, 5.0),
+        ui.canvas.StrokeStyle { width: 3.0, ink: c_cream(), caps: ui.CAP_ROUND },
+    )
+    dot_stroke(mut c, ui.canvas.Pt.new(gx + 27.2, 4.8), 4.3, c_amber_hi())
+    // A terracotta dot: a warm label accent on the gourd.
+    fill_circle(mut c, ui.canvas.Pt.new(gx - 11.0, 58.0), 3.2, c_red(), 8u64)
+    if water > 0.2 {
+        let ripple = ui.canvas.StrokeStyle {
+            width: 1.4
+            ink: ui.Color.with_alpha(c_water_hi(), 0.72 * water)
+            caps: ui.CAP_ROUND
+            drift: .Breathe { period_ns: 1_300_000_000u64, low: 0.3 }
+        }
+        ui.canvas.Ctx.arc(mut c, rim, 7.8, 0.2, 2.6, ripple)
+    }
+    if water > 0.12 {
+        for i in 0..3u64 {
+            let x: f32 = gx + 12.0 + i.to_f32() * 6.5
+            let y0: f32 = 34.0 - i.to_f32() * 3.0
+            let period: u64 = 1_650_000_000u64 + i * 480_000_000u64
+            let st = ui.canvas.StrokeStyle {
+                width: 2.3
+                ink: ui.Color.with_alpha(c_water_hi(), 0.85 * water)
+                s0: 0.0
+                s1: 0.17
+                tail_feather_px: 5.0
+                caps: ui.CAP_ROUND
+                drift: .Slide { period_ns: period }
+            }
+            ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + 3.0, y0 - 19.0), st)
+        }
+    }
+}
+
+/// The 260 pt bottle-cap gauge: 48 knurled ticks, an amber track, a cream bead at the leading
+/// edge, and a slow terracotta sweep orbiting outside while an open-ended session runs.
+priv fn paint_ring(mut c: ui.canvas.Ctx, level: f32, active: bool, open: bool) {
+    let center = ui.canvas.Pt.new(c.bounds.w * 0.5, c.bounds.h * 0.5)
+    let tick_count: u64 = 48u64
+    for i in 0..tick_count {
+        let angle: f32 = motion.TAU * i.to_f32() / tick_count.to_f32()
+        let major = i % 4u64 == 0u64
+        let inner: f32 = if major { 115.0 } else { 118.5 }
+        let ink: ui.Color = if major {
+            ui.Color.with_alpha(c_cream(), 0.34)
+        } else {
+            ui.Color.with_alpha(c_cream(), 0.13)
+        }
+        let p0 = ui.canvas.Pt.new(center.x + std.f32.cos(angle) * inner, center.y + std.f32.sin(angle) * inner)
+        let p1 = ui.canvas.Pt.new(center.x + std.f32.cos(angle) * 122.5, center.y + std.f32.sin(angle) * 122.5)
+        ui.canvas.Ctx.line(mut c, p0, p1, ui.canvas.StrokeStyle { width: if major { 1.5 } else { 1.0 }, ink, caps: ui.CAP_ROUND })
+    }
+    ui.canvas.Ctx.ring(mut c, center, 126.5, 0.0, motion.TAU, 1.0, ui.canvas.StrokeStyle {
+        width: 1.0, ink: ui.Color.with_alpha(c_cream(), 0.12),
+    })
+    let a0: f32 = -1.5707964
+    let a1: f32 = a0 + motion.TAU
+    ui.canvas.Ctx.ring(mut c, center, 106.5, a0, a1, 1.0, ui.canvas.StrokeStyle {
+        width: 8.0, ink: ui.Color.from_rgb(0x1B4635u32, 0.96), caps: ui.CAP_ROUND,
+    })
+    ui.canvas.Ctx.ring(mut c, center, 106.5, a0, a1, level, ui.canvas.StrokeStyle {
+        width: 8.0, ink: c_amber(), caps: ui.CAP_ROUND,
+    })
+    if level > 0.004 && level < 0.996 {
+        let edge: f32 = a0 + motion.TAU * level
+        let bead = ui.canvas.Pt.new(center.x + std.f32.cos(edge) * 106.5, center.y + std.f32.sin(edge) * 106.5)
+        dot_stroke(mut c, bead, 4.4, c_cream_hi())
+    }
+    ui.canvas.Ctx.ring(mut c, center, 101.3, 0.0, motion.TAU, 1.0, ui.canvas.StrokeStyle {
+        width: 1.0, ink: ui.Color.with_alpha(c_amber(), 0.18),
+    })
+    if active && open {
+        let sweep = ui.canvas.StrokeStyle {
+            width: 2.5
+            ink: c_red()
+            caps: ui.CAP_ROUND
+            drift: .Spin { rad_per_s: 1.1 }
+        }
+        ui.canvas.Ctx.arc(mut c, center, 126.5, 0.35, 1.25, sweep)
+    }
+}
+
+/// Tiny monitor glyph for the display option: bright center when the screen stays on, dim
+/// crescent when it follows the system.
+priv fn paint_screen(mut c: ui.canvas.Ctx, on: bool) {
+    let ink = if on { c_amber() } else { c_muted() }
+    let st = ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(3.0, 5.0), ui.canvas.Pt.new(21.0, 5.0), st)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(21.0, 5.0), ui.canvas.Pt.new(21.0, 16.0), st)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(21.0, 16.0), ui.canvas.Pt.new(3.0, 16.0), st)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(3.0, 16.0), ui.canvas.Pt.new(3.0, 5.0), st)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(12.0, 16.0), ui.canvas.Pt.new(12.0, 20.0), st)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(8.0, 20.0), ui.canvas.Pt.new(16.0, 20.0), st)
+    if on {
+        dot_stroke(mut c, ui.canvas.Pt.new(12.0, 10.5), 3.4, c_amber_hi())
+        let ray = ui.canvas.StrokeStyle { width: 1.5, ink: c_amber(), caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(7.0, 10.5), ui.canvas.Pt.new(8.2, 10.5), ray)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(15.8, 10.5), ui.canvas.Pt.new(17.0, 10.5), ray)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(12.0, 8.0), ui.canvas.Pt.new(12.0, 7.0), ray)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(12.0, 14.0), ui.canvas.Pt.new(12.0, 13.0), ray)
+    } else {
+        let moon = ui.canvas.StrokeStyle { width: 1.6, ink: c_muted(), caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.arc(mut c, ui.canvas.Pt.new(12.0, 10.5), 3.4, 0.6, 4.4, moon)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout: header, hero + dial + active strip, controls with mode tabs, display, CTA, footer
+// ---------------------------------------------------------------------------
+
+priv fn draw_header(m: Model, mut v: ui.View<Msg>) {
+    let mark = v.style(ui.Style {
+        bg: .Some(c_amber())
+        radius: 14.0
+        clip_children: true
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.22
+    })
+    let title = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_BOLD), color: .Some(c_cream()) })
+    let active = m.active
+    let pill_bg: ui.Color = if active {
+        ui.Color.from_rgb(0x3A3412u32, 0.92)
+    } else if m.tone is .Warn {
+        ui.Color.from_rgb(0x3A1F17u32, 0.92)
+    } else {
+        ui.Color.from_rgb(0x0D241Bu32, 0.95)
+    }
+    let pill_border: ui.Color = if active {
+        ui.Color.with_alpha(c_amber(), 0.58)
+    } else if m.tone is .Warn {
+        ui.Color.with_alpha(c_red(), 0.55)
+    } else {
+        c_line_soft()
+    }
+    let pill = v.style(ui.Style {
+        bg: .Some(pill_bg)
+        border_w: 1.0
+        border: .Some(pill_border)
+        radius: 15.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let pill_font = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(status_ink(m)) })
+    let pill_dot = v.style(ui.Style { corners: .Circle, bg: .Some(status_tone_color(m)) })
+
+    v.row("header", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, style: mark, align: .Center, justify: .Center }) { mut v =>
+            v.canvas("glyph", ui.Size { w: 42.0, h: 42.0 }, |mut c, _| paint_mark(mut c))
+        }
+        v.text("name", "Mateinate", title)
+        v.space()
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, style: pill, align: .Center, gap: 7.0 }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: pill_dot })
+            v.text("text", status_badge_label(m), pill_font)
+        }
+    }
+}
+
+priv fn draw_hold_pill(mut v: ui.View<Msg>, key: str, label: str, strong: bool) {
+    let pill = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x06140Fu32, 0.62))
+        border_w: 1.0
+        border: .Some(if strong { ui.Color.with_alpha(c_amber(), 0.34) } else { c_line_soft() })
+        radius: 12.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if strong { c_amber() } else { c_faint() }) })
+    let txt = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_BOLD)
+        color: .Some(if strong { c_cream() } else { c_cream_dim() })
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, style: pill, align: .Center, gap: 6.0 }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot })
+        v.text("text", label, txt)
+    }
+}
+
+/// A warning shown under the dial when a hold could not be acquired. Replaces the removed footer
+/// for the only message that really needs a persistent home.
+priv fn draw_warning_pill(mut v: ui.View<Msg>, message: str) {
+    let pill = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x3A1F17u32, 0.88))
+        border_w: 1.0
+        border: .Some(ui.Color.with_alpha(c_red(), 0.55))
+        radius: 12.0
+        pad: ui.Insets.xy(11.0, 0.0)
+    })
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(c_red()) })
+    let txt = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(c_red_soft()) })
+    v.row("warn_pill", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, style: pill, align: .Center, gap: 6.0 }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot })
+        v.text("text", message, txt)
+    }
+}
+
+/// Keeps the big dial text inside the 198 pt disc: five characters or fewer get 40 pt, longer
+/// countdowns step down so `24:00:00` still has clear breathing room inside the circle.
+priv fn time_font_pt(label: str) -> f32 {
+    let n = label.len
+    if n <= 5u64 { 40.0 } else if n == 6u64 { 36.0 } else if n == 7u64 { 33.0 } else { 29.0 }
+}
+
+priv fn draw_dial(s: AppState, now_ns: u64, mut v: ui.View<Msg>) {
+    let target = progress(s.model, now_ns)
+    let level = v.spring("dial_level", target, motion.SETTLE)
+    let active = s.model.active
+    let open = is_open_ended(s.model)
+    let caption = dial_caption(s.model)
+    let pose = scene_pose(s, now_ns)
+    let time_text = time_label(s.model, now_ns)
+    let disc = v.style(ui.Style {
+        corners: .Circle
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x133427u32, 1.0), to: ui.Color.from_rgb(0x081A13u32, 1.0), vertical: true })
+        border_w: 1.0
+        border: .Some(ui.Color.with_alpha(c_line(), 0.85))
+        clip_children: true
+        shadow_blur: 24.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.34
+    })
+    let time_st = v.style(ui.Style {
+        font: ui.Font.aligned(time_font_pt(time_text), ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+        color: .Some(if active { c_amber_hi() } else { c_cream() })
+    })
+    let cap_st = v.style(ui.Style {
+        font: ui.Font.aligned(9.5, ui.FACE_BOLD, ui.TextAlign.Center)
+        color: .Some(if active { c_amber() } else { c_muted() })
+    })
+
+    v.stack("dial", ui.Box { w: .Fill, h: .Fixed { pt: 266.0 } }) { mut v =>
+        v.row("ring_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.canvas("ring", ui.Size { w: 260.0, h: 260.0 }, |mut c, _| paint_ring(mut c, level, active, open))
+        }
+        v.row("disc_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("disc", ui.Box { w: .Fixed { pt: 198.0 }, h: .Fixed { pt: 198.0 }, style: disc, align: .Center, justify: .Center, gap: 0.0 }) { mut v =>
+                v.canvas("scene", ui.Size { w: 170.0, h: 90.0 }, |mut c, _| paint_chimarrao(mut c, pose))
+                v.text_box("time", time_text, .Fill, .Hug, time_st)
+                if caption.len() > 0u64 {
+                    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 3.0 })
+                    v.text_box("caption", caption, .Fill, .Hug, cap_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_hero(s: AppState, now_ns: u64, mut v: ui.View<Msg>) {
+    let hero = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: c_hero_top(), to: c_hero_bot(), vertical: true })
+        radius: 28.0
+        squircle: true
+        border_w: 1.0
+        border: .Some(c_line())
+        clip_children: true
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.32
+        pad: ui.Insets.all(14.0)
+    })
+    v.col("hero", ui.Box { h: .Fixed { pt: 324.0 }, style: hero, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        draw_dial(s, now_ns, mut v)
+        if s.model.active {
+            v.row("awake_strip", ui.Box { h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                draw_hold_pill(mut v, "system_pill", "System + Wi-Fi awake", true)
+                draw_hold_pill(mut v, "screen_pill", if s.model.display { "Screen stays on" } else { "Screen may sleep" }, s.model.display)
+            }
+        } else if s.model.tone is .Warn {
+            v.row("warn_strip", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                draw_warning_pill(mut v, status_line(s.model))
+            }
+        }
+    }
+}
+
+priv fn draw_mode_tab(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move action: Msg) {
+    let tab = if selected {
+        v.style(ui.Style {
+            bg: .Some(c_amber())
+            hover_bg: .Some(c_amber_hi())
+            pressed_bg: .Some(c_amber_lo())
+            radius: 9.0
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_surface_hi())
+            pressed_bg: .Some(c_surface_lo())
+            radius: 9.0
+        })
+    }
+    let text_st = v.style(ui.Style {
+        font: if selected {
+            ui.Font.aligned(12.5, ui.FACE_BOLD, ui.TextAlign.Center)
+        } else {
+            ui.Font.aligned(12.5, ui.FACE_MEDIUM, ui.TextAlign.Center)
+        }
+        text_align: .Some(ui.TextAlign.Center)
+        color: .Some(if selected { c_ink() } else { c_cream_dim() })
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fill, style: tab, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(action)
+        v.describe_label(label)
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
+        v.text_box("label", label, .Fill, .Hug, text_st)
+    }
+}
+
+priv fn draw_mode_tabs(m: Model, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 1.0
+        border: .Some(c_line_soft())
+        radius: 12.0
+        pad: ui.Insets.all(3.0)
+    })
+    v.row("mode_tabs", ui.Box { h: .Fixed { pt: 36.0 }, style: bar, gap: 3.0, align: .Center }) { mut v =>
+        draw_mode_tab(mut v, "quick", "Quick", is_quick(m), Msg.ModeQuick)
+        draw_mode_tab(mut v, "hours", "Hours", is_custom_hours(m), Msg.ModeHours)
+        draw_mode_tab(mut v, "until", "Until", is_until(m), Msg.ModeUntil)
+    }
+}
+
+priv fn draw_quick_input(m: Model, mut v: ui.View<Msg>) {
+    v.row("quick_input", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..(FIXED_COUNT + 1u64) {
+            let is_open = i == FIXED_COUNT
+            let selected = if is_open { m.timing is .Open } else { is_preset(m, i) }
+            let chip_text = if is_open { "∞" } else { PRESET_SHORT[i] }
+            let a11y_name = if is_open { "Open-ended" } else { PRESET_NAME[i] }
+            let action: Msg = if is_open { Msg.Open } else { Msg.Preset(i) }
+            let chip = if selected {
+                v.style(ui.Style {
+                    bg: .Some(c_amber())
+                    hover_bg: .Some(c_amber_hi())
+                    pressed_bg: .Some(c_amber_lo())
+                    radius: 12.0
+                    border_w: 1.0
+                    border: .Some(c_amber())
+                    shadow_blur: 12.0
+                    shadow_dy: 4.0
+                    shadow_alpha: 0.22
+                })
+            } else {
+                v.style(ui.Style {
+                    bg: .Some(c_surface())
+                    hover_bg: .Some(c_surface_hi())
+                    pressed_bg: .Some(c_surface_lo())
+                    radius: 12.0
+                    border_w: 1.0
+                    border: .Some(c_line_soft())
+                })
+            }
+            let label_st = v.style(ui.Style {
+                font: if selected {
+                    ui.Font.aligned(14.0, ui.FACE_BOLD, ui.TextAlign.Center)
+                } else {
+                    ui.Font.aligned(14.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
+                }
+                text_align: .Some(ui.TextAlign.Center)
+                color: .Some(if selected { c_ink() } else { c_cream() })
+            })
+            v.row("q${i}", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, style: chip, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(action)
+                v.describe_label(a11y_name)
+                v.describe(if selected { ui.SELECTED } else { 0u8 }, a11y_name)
+                v.text_box("label", chip_text, .Fill, .Hug, label_st)
+            }
+        }
+    }
+}
+
+priv fn draw_nudge_button(mut v: ui.View<Msg>, key: str, glyph: str, label: str, st: ui.StyleId, glyph_st: ui.StyleId, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        v.text_box("glyph", glyph, .Fill, .Hug, glyph_st)
+    }
+}
+
+priv fn input_tile_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_surface())
+        radius: 14.0
+        border_w: 1.0
+        border: .Some(c_line_soft())
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+}
+
+priv fn input_field_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_field())
+        border_w: 1.0
+        border: .Some(ui.Color.from_rgb(0x356650u32, 0.85))
+        radius: 9.0
+        pad: ui.Insets.xy(4.0, 0.0)
+        font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
+        text_align: .Some(ui.TextAlign.Center)
+        color: .Some(c_amber_hi())
+        caret_ink: .Some(c_amber())
+    })
+}
+
+priv fn input_unit_style(mut v: ui.View<Msg>, strong: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+        color: .Some(if strong { c_cream() } else { c_muted() })
+    })
+}
+
+priv fn draw_nudge_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x14382Au32, 1.0))
+        hover_bg: .Some(ui.Color.from_rgb(0x1D4B39u32, 1.0))
+        pressed_bg: .Some(c_surface_lo())
+        radius: 10.0
+        border_w: 1.0
+        border: .Some(c_line_soft())
+    })
+}
+
+priv fn nudge_glyph_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(18.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
+        text_align: .Some(ui.TextAlign.Center)
+        color: .Some(c_cream())
+    })
+}
+
+priv fn draw_hours_input(s: AppState, mut v: ui.View<Msg>) {
+    let tile = input_tile_style(mut v)
+    let field_st = input_field_style(mut v)
+    let nudge = draw_nudge_style(mut v)
+    let glyph = nudge_glyph_style(mut v)
+    let lead = input_unit_style(mut v, false)
+    let unit = input_unit_style(mut v, true)
+    let spec = ui.FieldSpec {
+        w: .Fixed { pt: 58.0 }
+        h: .Fixed { pt: 36.0 }
+        style: field_st
+    }
+    v.row("hours_input", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, style: tile, align: .Center, gap: 8.0 }) { mut v =>
+        draw_nudge_button(mut v, "less", "−", "Fewer hours", nudge, glyph, Msg.HoursEarlier)
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            v.text("for", "for", lead)
+            v.field("hours_field", "Custom hours, 1 to 24", s.hours_draft, spec, |move text| Msg.HoursEdited(move text))
+            v.text("unit", "hours", unit)
+        }
+        draw_nudge_button(mut v, "more", "+", "More hours", nudge, glyph, Msg.HoursLater)
+    }
+    // Wheel anywhere on the Hours tile nudges the value by one.
+    v.on_input(|move e| {
+        if e.kind is .Wheel { dy, .. } {
+            if dy != 0.0 { .Send(.WheelHours(dy)) } else { .Take }
+        } else {
+            .Pass
+        }
+    })
+}
+
+priv fn draw_until_input(s: AppState, mut v: ui.View<Msg>) {
+    let tile = input_tile_style(mut v)
+    let field_st = input_field_style(mut v)
+    let unit = input_unit_style(mut v, false)
+    let colon = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_cream_dim())
+    })
+    let hour_spec = ui.FieldSpec {
+        w: .Fixed { pt: 46.0 }
+        h: .Fixed { pt: 36.0 }
+        style: field_st
+    }
+    let minute_spec = ui.FieldSpec {
+        w: .Fixed { pt: 46.0 }
+        h: .Fixed { pt: 36.0 }
+        style: field_st
+    }
+    v.row("until_input", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, style: tile, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        v.text("prefix", "until", unit)
+        v.col("hour_wrap", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
+            v.field("hour_field", "Hour, 00 to 23", s.hour_draft, hour_spec, |move text| Msg.HourEdited(move text))
+        }
+        v.on_input(|move e| {
+            if e.kind is .Wheel { dy, .. } {
+                if dy != 0.0 { .Send(.WheelHour(dy)) } else { .Take }
+            } else {
+                .Pass
+            }
+        })
+        v.text("colon", ":", colon)
+        v.col("minute_wrap", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
+            v.field("minute_field", "Minute, 00 to 59", s.minute_draft, minute_spec, |move text| Msg.MinuteEdited(move text))
+        }
+        v.on_input(|move e| {
+            if e.kind is .Wheel { dy, .. } {
+                if dy != 0.0 { .Send(.WheelMinute(dy)) } else { .Take }
+            } else {
+                .Pass
+            }
+        })
+    }
+}
+
+priv fn draw_controls(s: AppState, mut v: ui.View<Msg>) {
+    let label = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_BOLD), color: .Some(c_amber()) })
+    let hint = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    v.col("controls", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("controls_head", ui.Box { h: .Fixed { pt: 14.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("label", "KEEP AWAKE", label)
+            if s.model.active {
+                v.text("hint", "changes restart the timer", hint)
+            }
+        }
+        draw_mode_tabs(s.model, mut v)
+        v.col("input_area", ui.Box { h: .Fixed { pt: 52.0 }, justify: .Center }) { mut v =>
+            if is_quick(s.model) {
+                draw_quick_input(s.model, mut v)
+            } else if is_custom_hours(s.model) {
+                draw_hours_input(s, mut v)
+            } else {
+                draw_until_input(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_display_toggle(m: Model, mut v: ui.View<Msg>) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(c_surface())
+        hover_bg: .Some(c_surface_hi())
+        pressed_bg: .Some(c_surface_lo())
+        radius: 15.0
+        border_w: 1.0
+        border: .Some(c_line_soft())
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let badge = v.style(ui.Style {
+        corners: .Circle
+        bg: .Some(if m.display { ui.Color.from_rgb(0x3A3412u32, 0.90) } else { ui.Color.from_rgb(0x0A1D16u32, 0.95) })
+        border_w: 1.0
+        border: .Some(if m.display { ui.Color.with_alpha(c_amber(), 0.42) } else { c_line_soft() })
+    })
+    let title = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_cream()) })
+    let track = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if m.display { c_amber() } else { ui.Color.from_rgb(0x1C4233u32, 1.0) })
+        border_w: 1.0
+        border: .Some(if m.display { ui.Color.with_alpha(c_amber_hi(), 0.7) } else { c_line() })
+        pad: ui.Insets.all(4.0)
+    })
+    let knob = v.style(ui.Style {
+        corners: .Circle
+        bg: .Some(if m.display { c_ink() } else { c_cream_dim() })
+        animate: true
+    })
+
+    v.row("display_row", ui.Box { h: .Fixed { pt: 48.0 }, style: row_st, align: .Center, gap: 12.0 }) { mut v =>
+        v.on_click(.ToggleDisplay)
+        v.describe_label("Keep the screen on")
+        v.describe(if m.display { ui.CHECKED } else { 0u8 }, if m.display { "on" } else { "off" })
+        v.row("icon_badge", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, style: badge, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas("screen_icon", ui.Size { w: 22.0, h: 22.0 }, |mut c, _| paint_screen(mut c, m.display))
+        }
+        v.text("title", "Keep the screen on", title)
+        v.space()
+        v.row("switch", ui.Box {
+            w: .Fixed { pt: 48.0 }
+            h: .Fixed { pt: 28.0 }
+            style: track
+            align: .Center
+            justify: if m.display { .End } else { .Start }
+        }) { mut v =>
+            v.rect("knob", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: knob })
+        }
+    }
+}
+
+priv fn draw_cta(m: Model, mut v: ui.View<Msg>) {
+    let active = m.active
+    let label = if active { "Stop" } else { "Start" }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { c_cream() } else { c_amber() })
+        hover_bg: .Some(if active { c_cream_hi() } else { c_amber_hi() })
+        pressed_bg: .Some(if active { c_cream_dim() } else { c_amber_lo() })
+        radius: 16.0
+        shadow_blur: 22.0
+        shadow_dy: 8.0
+        shadow_alpha: if active { 0.20 } else { 0.30 }
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.aligned(15.5, ui.FACE_BOLD, ui.TextAlign.Center)
+        text_align: .Some(ui.TextAlign.Center)
+        color: .Some(c_ink())
+    })
+    v.row("cta", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Toggle)
+        v.describe_label(if active { "Stop keeping the computer awake" } else { "Start keeping the computer awake" })
+        v.text_box("label", label, .Fill, .Hug, label_st)
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let now_ns = std.perf.now_ns()
+    let root = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: c_bg(), to: c_bg_deep(), vertical: true })
+        pad: ui.Insets.all(20.0)
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        draw_header(s.model, mut v)
+        draw_hero(s, now_ns, mut v)
+        draw_controls(s, mut v)
+        draw_display_toggle(s.model, mut v)
+        draw_cta(s.model, mut v)
+    }
+}
+
+/// Shared assertions for the rendered states: every region stays inside the fixed 520x668
+/// window and no canvas overflowed its stroke/triangle budget.
+priv fn assert_window_fits(app: AppState) {
+    let scene = ui.Scene.open<Msg>(160, WIN_W, WIN_H)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let .Some(header) = scene.rect_of(root.child("header")) else { assert false; return }
+    let .Some(hero) = scene.rect_of(root.child("hero")) else { assert false; return }
+    let .Some(controls) = scene.rect_of(root.child("controls")) else { assert false; return }
+    let .Some(display_row) = scene.rect_of(root.child("display_row")) else { assert false; return }
+    let .Some(cta) = scene.rect_of(root.child("cta")) else { assert false; return }
+    assert header.y >= 20.0 && header.x >= 20.0
+    assert hero.y > header.y && controls.y > hero.y && display_row.y > controls.y
+    assert cta.y > display_row.y
+    assert cta.h == 52.0 && cta.y + cta.h <= WIN_H - 20.0
+    assert hero.x + hero.w <= WIN_W - 20.0
+    assert scene.slab.v.decl.canvases.len() == 4u64
+    for rec in scene.slab.v.decl.canvases {
+        assert rec.dropped == 0u32
+    }
+}
+
+test "resting Quick window fits and paints all four canvases without overflow" {
+    assert_window_fits(AppState {})
+}
+
+test "dial time font steps down so long 24-hour countdowns stay inside the disc" {
+    assert time_font_pt("30:00") == 40.0
+    assert time_font_pt("∞") == 40.0
+    assert time_font_pt("21:30") == 40.0
+    assert time_font_pt("1:00:00") == 33.0
+    assert time_font_pt("24:00:00") == 29.0
+    assert time_font_pt("23:59:59") == 29.0
+}
+
+test "digit filtering keeps at most two ASCII digits" {
+    assert digits_only("a7b3-9", 2u64) == "73"
+    assert digits_only("1", 2u64) == "1"
+    assert digits_only("", 2u64) == ""
+    assert digits_only("no digits", 2u64) == ""
+    assert digits_only("１２", 2u64) == ""
+}
+
+test "hours field accepts 1..24, ignores invalid drafts, and normalizes on sync" {
+    let s = AppState {}
+    edit_hours(mut s, "7", Moment {})
+    assert is_custom_hours(s.model) && s.model.custom_hours == 7u64 && s.hours_draft == "7"
+    edit_hours(mut s, "99", Moment {})
+    assert s.hours_draft == "99" && s.model.custom_hours == 7u64
+    edit_hours(mut s, "0", Moment {})
+    assert s.hours_draft == "0" && s.model.custom_hours == 7u64
+    edit_hours(mut s, "x24", Moment {})
+    assert s.hours_draft == "24" && s.model.custom_hours == 24u64
+    edit_hours(mut s, "", Moment {})
+    assert s.hours_draft == "" && s.model.custom_hours == 24u64
+    sync_drafts(mut s)
+    assert s.hours_draft == "24"
+    nudge_hours(mut s, true, Moment {})
+    assert s.hours_draft == "24" && s.model.custom_hours == 24u64
+    nudge_hours(mut s, false, Moment {})
+    assert s.hours_draft == "23" && s.model.custom_hours == 23u64
+}
+
+test "24-hour time fields validate ranges and restore valid drafts on sync" {
+    let s = AppState {}
+    edit_hour(mut s, "9", Moment {})
+    assert s.hour_draft == "9" && s.minute_draft == "00"
+    assert is_until(s.model) && s.model.until_minute == 9u64 * 60u64
+    edit_minute(mut s, "30", Moment {})
+    assert s.model.until_minute == 9u64 * 60u64 + 30u64 && time_label(s.model, 0u64) == "09:30"
+    edit_hour(mut s, "21", Moment {})
+    assert s.model.until_minute == 21u64 * 60u64 + 30u64 && time_label(s.model, 0u64) == "21:30"
+    edit_hour(mut s, "24", Moment {})
+    assert s.hour_draft == "24" && s.model.until_minute == 21u64 * 60u64 + 30u64
+    edit_hour(mut s, "0", Moment {})
+    assert s.hour_draft == "0" && s.model.until_minute == 30u64
+    edit_minute(mut s, "75", Moment {})
+    assert s.minute_draft == "75" && s.model.until_minute == 30u64
+    sync_drafts(mut s)
+    assert s.hour_draft == "00" && s.minute_draft == "30"
+    edit_hour(mut s, "23", Moment {})
+    edit_minute(mut s, "59", Moment {})
+    assert s.model.until_minute == 23u64 * 60u64 + 59u64 && time_label(s.model, 0u64) == "23:59"
+    edit_hour(mut s, "", Moment {})
+    assert s.hour_draft == "" && s.model.until_minute == 23u64 * 60u64 + 59u64
+    sync_drafts(mut s)
+    assert s.hour_draft == "23" && s.minute_draft == "59"
+}
+
+test "mode tabs switch cleanly, normalize drafts and restore the last Quick choice" {
+    let s = AppState {}
+    assert choose_mode(mut s, 1u8, Moment {}) is .None
+    assert is_custom_hours(s.model) && s.hours_draft == "3"
+    edit_hours(mut s, "6", Moment {})
+    let _ = select_open(mut s.model, Moment {})
+    assert choose_mode(mut s, 0u8, Moment {}) is .None
+    assert is_quick(s.model) && s.model.timing is .Open
+    let _ = choose_mode(mut s, 2u8, Moment {})
+    edit_hour(mut s, "99", Moment {})
+    assert s.hour_draft == "99"
+    let _ = choose_mode(mut s, 1u8, Moment {})
+    assert is_custom_hours(s.model) && s.hours_draft == "6"
+    let _ = choose_mode(mut s, 2u8, Moment {})
+    assert is_until(s.model) && s.hour_draft == "07" && s.minute_draft == "00"
+}
+
+test "wheel helpers accumulate trackpad deltas, clamp hours and wrap 24-hour fields" {
+    let s = AppState {}
+    let _ = choose_mode(mut s, 1u8, Moment {})
+    wheel_hours(mut s, -9.0, Moment {})
+    assert s.model.custom_hours == 3u64 && s.hours_wheel_acc < 0.0
+    wheel_hours(mut s, -12.0, Moment {})
+    assert s.model.custom_hours == 4u64 && s.hours_draft == "4" && s.hours_wheel_acc == 0.0
+    wheel_hours(mut s, 25.0, Moment {})
+    assert s.model.custom_hours == 3u64
+    let _ = choose_mode(mut s, 2u8, Moment {})
+    assert s.model.until_minute == 7u64 * 60u64
+    wheel_hour(mut s, -8.0, Moment {})
+    assert s.model.until_minute == 7u64 * 60u64 && s.hour_wheel_acc < 0.0
+    wheel_hour(mut s, -12.0, Moment {})
+    assert s.model.until_minute == 8u64 * 60u64 && s.hour_draft == "08" && s.hour_wheel_acc == 0.0
+    wheel_minute(mut s, 24.0, Moment {})
+    assert s.model.until_minute == 8u64 * 60u64 + 59u64 && s.minute_draft == "59"
+    wheel_minute(mut s, -24.0, Moment {})
+    assert s.model.until_minute == 8u64 * 60u64 && s.minute_draft == "00"
+    let _ = set_until(mut s.model, 23u64 * 60u64 + 30u64, Moment {})
+    wheel_hour(mut s, -24.0, Moment {})
+    assert s.model.until_minute == 30u64 && s.hour_draft == "00"
+    wheel_hour(mut s, 24.0, Moment {})
+    assert s.model.until_minute == 23u64 * 60u64 + 30u64 && s.hour_draft == "23"
+}
+
+priv fn wheel_test_on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let moment = Moment {}
+    match move msg {
+        .ModeHours => { let _ = choose_mode(mut s, 1u8, moment) },
+        .ModeUntil => { let _ = choose_mode(mut s, 2u8, moment) },
+        .WheelHours(dy) => wheel_hours(mut s, dy, moment),
+        .WheelHour(dy) => wheel_hour(mut s, dy, moment),
+        .WheelMinute(dy) => wheel_minute(mut s, dy, moment),
+        _ => {},
+    }
+    move cmds
+}
+
+test "mouse wheel events route to the Hours tile and the 24-hour fields under the pointer" {
+    let scene = ui.Scene.open<Msg>(160, WIN_W, WIN_H)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let s = AppState {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    ui.dispatch_with(mut scene, mut s, .ModeHours, draw, wheel_test_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let input = ui.key("root").child("controls").child("input_area")
+    let .Some(hours_rect) = scene.rect_of(input.child("hours_input")) else { assert false; return }
+    let wheel_x = hours_rect.x + hours_rect.w * 0.32
+    let wheel_y = hours_rect.y + hours_rect.h * 0.5
+    scene.input_with(mut s, ui.Input.Wheel { x: wheel_x, y: wheel_y, dy: -24.0 }, draw, wheel_test_on)
+    assert is_custom_hours(s.model) && s.model.custom_hours == 4u64 && s.hours_draft == "4"
+    scene.input_with(mut s, ui.Input.Wheel { x: wheel_x, y: wheel_y, dy: 24.0 }, draw, wheel_test_on)
+    assert s.model.custom_hours == 3u64 && s.hours_draft == "3"
+    ui.dispatch_with(mut scene, mut s, .ModeUntil, draw, wheel_test_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let .Some(hour_rect) = scene.rect_of(input.child("until_input").child("hour_wrap").child("hour_field")) else { assert false; return }
+    let .Some(min_rect) = scene.rect_of(input.child("until_input").child("minute_wrap").child("minute_field")) else { assert false; return }
+    scene.input_with(mut s, ui.Input.Wheel { x: hour_rect.x + hour_rect.w * 0.5, y: hour_rect.y + hour_rect.h * 0.5, dy: -24.0 }, draw, wheel_test_on)
+    assert is_until(s.model) && s.model.until_minute == 8u64 * 60u64 && s.hour_draft == "08"
+    scene.input_with(mut s, ui.Input.Wheel { x: min_rect.x + min_rect.w * 0.5, y: min_rect.y + min_rect.h * 0.5, dy: 24.0 }, draw, wheel_test_on)
+    assert s.model.until_minute == 8u64 * 60u64 + 59u64 && s.minute_draft == "59"
+}
+
+test "chimarrao pose is dry at rest, pours on activation and drains on deactivation" {
+    let s = AppState {}
+    let rest = scene_pose(s, 0u64)
+    assert rest.water == 0.0 && rest.thermos == 0.0 && rest.gourd_shift == 0.0 && rest.tilt == 0.0 && rest.stream == 0.0
+    assert !anim_running(s, 0u64)
+    let t0: u64 = 1_000_000_000u64
+    let _ = toggle_session(mut s.model, Moment { mono_ns: t0 })
+    attach_hold(mut s.model, .Windows, 0u32)
+    start_water_anim(mut s, t0, true, 0.0)
+    assert anim_running(s, t0) && anim_running(s, t0 + 1_000_000_000u64) && !anim_running(s, t0 + POUR_NS)
+    let start = scene_pose(s, t0)
+    assert start.water == 0.0 && start.thermos == 0.0 && start.stream == 0.0
+    let sliding = scene_pose(s, t0 + 250_000_000u64)
+    assert sliding.thermos > 0.3 && sliding.gourd_shift > 0.3 && sliding.water == 0.0 && sliding.stream == 0.0
+    let pouring = scene_pose(s, t0 + 1_000_000_000u64)
+    assert pouring.thermos == 1.0 && pouring.tilt > 0.95 && pouring.stream > 0.95
+    assert pouring.water > 0.3 && pouring.water < 0.6
+    let done = scene_pose(s, t0 + POUR_NS)
+    assert done.water == 1.0 && done.thermos == 1.0 && done.gourd_shift == 1.0 && done.tilt == 0.0 && done.stream == 0.0
+    // Stop in the middle of the pour: water starts from what is visible and drains to dry.
+    let stop_at: u64 = t0 + 1_000_000_000u64
+    let visible = water_level(s, stop_at)
+    let _ = toggle_session(mut s.model, Moment { mono_ns: stop_at })
+    start_water_anim(mut s, stop_at, false, visible)
+    assert anim_running(s, stop_at) && !anim_running(s, stop_at + DRAIN_NS)
+    let draining = scene_pose(s, stop_at)
+    assert std.f32.abs(draining.water - visible) < 0.001 && draining.stream == 0.0 && draining.tilt == 0.0
+    let half = scene_pose(s, stop_at + 450_000_000u64)
+    assert half.water > 0.01 && half.water < draining.water && half.thermos == 0.0 && half.gourd_shift < 1.0
+    let dry = scene_pose(s, stop_at + DRAIN_NS)
+    assert dry.water == 0.0 && dry.thermos == 0.0 && dry.gourd_shift == 0.0
+}
+
+test "mid-pour animation frame stays within the canvas triangle and stroke budgets" {
+    let s = AppState {}
+    let _ = toggle_session(mut s.model, Moment { mono_ns: 1u64 })
+    attach_hold(mut s.model, .Windows, 0u32)
+    let now = std.perf.now_ns()
+    s.pour_start_ns = now - 1_000_000_000u64
+    s.pour_from_water = 0.0
+    s.pour_to_active = true
+    let pose = scene_pose(s, now)
+    assert pose.tilt > 0.95 && pose.stream > 0.95 && pose.water > 0.3
+    assert_window_fits(s)
+}
+
+test "active Quick, Hours and Until layouts all fit while holding the machine awake" {
+    let m = Model {}
+    let _ = toggle_session(mut m, Moment { mono_ns: std.perf.now_ns(), local_sec_of_day: 22u64 * 3600u64 })
+    attach_hold(mut m, .Windows, 0u32)
+    assert_window_fits(AppState { model: m, epoch: 1u64 })
+    let h = Model {}
+    let _ = set_hours(mut h, 7u64, Moment { mono_ns: std.perf.now_ns() })
+    let _ = toggle_session(mut h, Moment { mono_ns: std.perf.now_ns() })
+    attach_hold(mut h, .Windows, 0u32)
+    assert_window_fits(AppState { model: h, epoch: 1u64, hours_draft: "7" })
+    let u = Model {}
+    let _ = set_until(mut u, 420u64, Moment { mono_ns: std.perf.now_ns(), local_sec_of_day: 22u64 * 3600u64 })
+    let _ = toggle_session(mut u, Moment { mono_ns: std.perf.now_ns(), local_sec_of_day: 22u64 * 3600u64 })
+    attach_hold(mut u, .Windows, 0u32)
+    assert_window_fits(AppState { model: u, epoch: 1u64 })
+}

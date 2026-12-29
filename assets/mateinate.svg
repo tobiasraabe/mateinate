@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFDF76"/>
+      <stop offset="0.52" stop-color="#F6C744"/>
+      <stop offset="1" stop-color="#DDA82D"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.18" r="0.7">
+      <stop offset="0" stop-color="#FFF2B8" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFF2B8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Warm mate-label tile -->
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#tile)"/>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#glow)"/>
+  <rect x="40" y="40" width="432" height="432" rx="101" fill="none" stroke="#FFF0B0" stroke-opacity="0.42" stroke-width="8"/>
+
+  <!-- Mate gourd: round belly, narrower neck, cut rim and green mate heap -->
+  <circle cx="226" cy="318" r="124" fill="#0B1D16"/>
+  <circle cx="226" cy="196" r="68" fill="#0B1D16"/>
+  <circle cx="226" cy="196" r="48" fill="#F6C744"/>
+  <circle cx="226" cy="214" r="31" fill="#8FD07A"/>
+  <circle cx="208" cy="207" r="8" fill="#FFE07A"/>
+  <circle cx="245" cy="209" r="8" fill="#FFE07A"/>
+
+  <!-- A soft bottle-green reflection on the belly -->
+  <path d="M139 280 C151 252 173 233 199 225" stroke="#2F6E50" stroke-width="16" stroke-linecap="round" fill="none" opacity="0.7"/>
+
+  <!-- Terracotta dot accent -->
+  <circle cx="171" cy="358" r="22" fill="#E85C3A"/>
+
+  <!-- Bombilla -->
+  <line x1="237" y1="231" x2="385" y2="85" stroke="#0B1D16" stroke-width="30" stroke-linecap="round"/>
+  <circle cx="392" cy="78" r="23" fill="#E85C3A"/>
+</svg>

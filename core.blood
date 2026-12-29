@@ -1,0 +1,773 @@
+/// Pure session logic for Mateinate: fixed presets, custom hours, an "awake until" clock time,
+/// open-ended sessions, and the small state machine the platform layer drives. Nothing here
+/// reads a clock or talks to the OS, so every rule is deterministic and tested on any target.
+namespace mateinate
+
+pub const FIXED_COUNT: u64 = 4u64
+pub const NS_PER_SECOND: u64 = 1_000_000_000u64
+pub const NS_PER_MINUTE: u64 = 60u64 * NS_PER_SECOND
+pub const SECONDS_PER_DAY: u64 = 86_400u64
+
+/// Fixed steep lengths in nanoseconds: 15 minutes, 30 minutes, 1 hour, 2 hours.
+pub const FIXED_PRESETS: [u64; 4] = [
+    15u64 * NS_PER_MINUTE,
+    30u64 * NS_PER_MINUTE,
+    60u64 * NS_PER_MINUTE,
+    120u64 * NS_PER_MINUTE,
+]
+
+pub const PRESET_SHORT: [str; 4] = ["15m", "30m", "1h", "2h"]
+pub const PRESET_NAME: [str; 4] = ["15 minutes", "30 minutes", "1 hour", "2 hours"]
+pub const PRESET_CAPTION: [str; 4] = ["15 MIN", "30 MIN", "1 HOUR", "2 HOURS"]
+
+pub const MIN_CUSTOM_HOURS: u64 = 1u64
+pub const MAX_CUSTOM_HOURS: u64 = 24u64
+pub const CUSTOM_HOURS_STEP: u64 = 1u64
+
+pub const UNTIL_DEFAULT_MINUTE: u64 = 7u64 * 60u64 // 7:00 AM
+
+/// What kind of timing the controls currently select.
+@derive(Copy, Eq, Show)
+pub enum Timing {
+    Preset,
+    Hours,
+    Until,
+    Open,
+}
+
+/// Which mechanism currently holds the machine awake. `Rest` means nothing is held.
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Rest,
+    Windows,
+    Caffeinate,
+    Systemd,
+}
+
+/// Tone of the status line under the controls.
+@derive(Copy, Eq, Show)
+pub enum Tone {
+    Calm,
+    Good,
+    Warn,
+}
+
+/// What the platform layer must do after a pure state transition.
+@derive(Copy, Eq, Show)
+pub enum WakeCmd {
+    None,
+    Acquire,
+    Release,
+}
+
+/// One instant, split into the two clocks the session rules need: a monotonic clock for elapsed
+/// time and the local wall clock for "awake until" targets. Built by `now_moment` at the edge.
+@derive(Copy, Eq, Show)
+pub struct Moment {
+    mono_ns: u64 = 0u64
+    /// Local seconds since midnight, `0..86399` (fractional part carried separately).
+    local_sec_of_day: u64 = 0u64
+    subsec_ns: u64 = 0u64
+}
+
+/// Everything the window draws and the platform layer needs.
+pub struct Model {
+    timing: Timing = .Preset
+    /// Index into `FIXED_PRESETS` while `timing` is `.Preset`.
+    preset: u64 = 1u64
+    /// Remembers whether the last Quick-tab choice was open-ended (`true`) or a fixed preset.
+    quick_open: bool = false
+    custom_hours: u64 = 3u64
+    /// Minutes after local midnight, `0..1439`, at 15-minute steps.
+    until_minute: u64 = UNTIL_DEFAULT_MINUTE
+    active: bool = false
+    started_ns: u64 = 0u64
+    /// Monotonic deadline for timed sessions; `0` for open-ended sessions and while resting.
+    deadline_ns: u64 = 0u64
+    /// Total length of the active timed session, used by the draining dial.
+    total_ns: u64 = 0u64
+    /// Keep the display awake too, not just the system.
+    display: bool = true
+    hold: Hold = .Rest
+    /// Detached helper PID on macOS and Linux; `0` on Windows and while resting.
+    helper_pid: u32 = 0u32
+    /// One-line outcome shown in the footer. Empty means use the neutral idle/active copy.
+    notice: str = ""
+    tone: Tone = .Calm
+    /// Timed sessions that reached their deadline in this launch.
+    served: u64 = 0u64
+}
+
+/// Nanoseconds for a fixed preset; `0` for an index outside the fixed row.
+pub fn duration_for_preset(preset: u64) -> u64 {
+    if preset < FIXED_COUNT { FIXED_PRESETS[preset] } else { 0u64 }
+}
+
+/// Whole custom hours converted to nanoseconds, clamped to `1..=24`.
+pub fn duration_for_hours(hours: u64) -> u64 {
+    let h: u64 = if hours < MIN_CUSTOM_HOURS { MIN_CUSTOM_HOURS } else if hours > MAX_CUSTOM_HOURS { MAX_CUSTOM_HOURS } else { hours }
+    h * 3600u64 * NS_PER_SECOND
+}
+
+/// Nanoseconds from a local time-of-day until the next occurrence of `target_minute` (minutes
+/// after midnight). If the target is the current minute or earlier, it means tomorrow. This
+/// walks local wall-clock fields, so a DST change during the wait can shift it by the offset.
+pub fn until_delay_ns(local_sec_of_day: u64, subsec_ns: u64, target_minute: u64) -> u64 {
+    let target_min: u64 = target_minute % 1440u64
+    let day_sec: u64 = local_sec_of_day % SECONDS_PER_DAY
+    let target_sec: u64 = target_min * 60u64
+    let sub: u64 = if subsec_ns < NS_PER_SECOND { subsec_ns } else { NS_PER_SECOND - 1u64 }
+    let delta_sec: u64 = if target_sec > day_sec {
+        target_sec - day_sec
+    } else {
+        target_sec + SECONDS_PER_DAY - day_sec
+    }
+    delta_sec * NS_PER_SECOND - sub
+}
+
+/// Formats minutes after midnight as a 24-hour clock label such as `07:00` or `21:30`.
+pub fn clock_label(minute_of_day: u64) -> str {
+    let m: u64 = minute_of_day % 1440u64
+    "${two_digits(m / 60u64)}:${two_digits(m % 60u64)}"
+}
+
+pub fn is_open_ended(m: Model) -> bool {
+    m.timing is .Open
+}
+
+/// True while the Quick tab owns the timing: a fixed preset or open-ended.
+pub fn is_quick(m: Model) -> bool {
+    m.timing is .Preset | .Open
+}
+
+pub fn is_until(m: Model) -> bool {
+    m.timing is .Until
+}
+
+pub fn is_custom_hours(m: Model) -> bool {
+    m.timing is .Hours
+}
+
+pub fn is_preset(m: Model, index: u64) -> bool {
+    m.timing is .Preset && m.preset == index
+}
+
+/// 24-hour clock parts of an "awake until" target, for editable time fields.
+pub fn until_hour(minute_of_day: u64) -> u64 {
+    (minute_of_day % 1440u64) / 60u64
+}
+
+pub fn until_minute_part(minute_of_day: u64) -> u64 {
+    (minute_of_day % 1440u64) % 60u64
+}
+
+/// Builds minutes after midnight from 24-hour clock parts, clamping the parts to valid values.
+pub fn until_from_parts(hour24: u64, minute: u64) -> u64 {
+    let h: u64 = if hour24 > 23u64 { 23u64 } else { hour24 }
+    let m: u64 = if minute > 59u64 { 59u64 } else { minute }
+    h * 60u64 + m
+}
+
+/// Duration previewed while resting for the selected timing. Until has no fixed preview length
+/// (it depends on the wall clock when started), so it previews a clock time instead.
+pub fn preview_duration_ns(m: Model) -> u64 {
+    match m.timing {
+        Timing.Preset => duration_for_preset(m.preset),
+        Timing.Hours => duration_for_hours(m.custom_hours),
+        Timing.Until => 0u64,
+        Timing.Open => 0u64,
+    }
+}
+
+/// The length a session would start with at `moment`.
+pub fn session_duration_ns(m: Model, moment: Moment) -> u64 {
+    match m.timing {
+        Timing.Preset => duration_for_preset(m.preset),
+        Timing.Hours => duration_for_hours(m.custom_hours),
+        Timing.Until => until_delay_ns(moment.local_sec_of_day, moment.subsec_ns, m.until_minute),
+        Timing.Open => 0u64,
+    }
+}
+
+/// Remaining time. While resting this previews a fixed preset or custom hours; open-ended and
+/// clock-time targets return `0` because they have no fixed length until a session starts.
+pub fn remaining_ns(m: Model, now_ns: u64) -> u64 {
+    if !m.active {
+        if m.timing is .Preset | .Hours { return preview_duration_ns(m) }
+        return 0u64
+    }
+    if m.timing is .Open || m.deadline_ns == 0u64 { return 0u64 }
+    if now_ns >= m.deadline_ns { 0u64 } else { m.deadline_ns - now_ns }
+}
+
+/// Fraction of the dial still filled, `1.0 -> 0.0` for a timed session. While resting it previews
+/// a full dial; open-ended and resting clock targets keep a full dial.
+pub fn progress(m: Model, now_ns: u64) -> f32 {
+    if !m.active || m.timing is .Open || m.total_ns == 0u64 { return 1.0 }
+    let left = remaining_ns(m, now_ns)
+    let ratio = left.to_f32() / m.total_ns.to_f32()
+    if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+}
+
+/// Whole seconds left, rounded up so a fresh 30-minute steep reads `30:00` for its first second.
+pub fn remaining_secs(m: Model, now_ns: u64) -> u64 {
+    let left = remaining_ns(m, now_ns)
+    (left + NS_PER_SECOND - 1u64) / NS_PER_SECOND
+}
+
+fn two_digits(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "${n}" }
+}
+
+/// Big text in the dial: countdown for timed sessions, `∞` for open-ended, and the target clock
+/// time while a resting "awake until" session is being configured.
+pub fn time_label(m: Model, now_ns: u64) -> str {
+    if m.timing is .Open { return "∞" }
+    if m.timing is .Until && !m.active { return clock_label(m.until_minute) }
+    let total = remaining_secs(m, now_ns)
+    let hours = total / 3600u64
+    let minutes = (total % 3600u64) / 60u64
+    let seconds = total % 60u64
+    if hours > 0u64 {
+        "${hours}:${two_digits(minutes)}:${two_digits(seconds)}"
+    } else {
+        "${two_digits(minutes)}:${two_digits(seconds)}"
+    }
+}
+
+/// Small uppercase line under the dial's numerals. Fixed presets and custom hours need none: the
+/// active tab and its input already say what is selected. Clock-time and open-ended modes keep a
+/// short label because the big numeral is a target time or `∞`.
+pub fn dial_caption(m: Model) -> str {
+    match m.timing {
+        Timing.Preset | Timing.Hours => "",
+        Timing.Until => if m.active { "AWAKE UNTIL ${clock_label(m.until_minute)}" } else { "AWAKE UNTIL" },
+        Timing.Open => "OPEN-ENDED",
+    }
+}
+
+/// Footer copy: explicit notice first, then what is held (and whether the display may sleep).
+pub fn status_line(m: Model) -> str {
+    if m.notice.len() > 0u64 { return m.notice.clone() }
+    if m.active {
+        match m.hold {
+            Hold.Rest => "Nothing is holding your computer awake yet.",
+            Hold.Windows => if m.display {
+                "Win32: system, Wi-Fi and display stay awake."
+            } else {
+                "Win32: system + Wi-Fi awake; display may sleep."
+            },
+            Hold.Caffeinate => if m.display {
+                "caffeinate: system, Wi-Fi and display stay awake."
+            } else {
+                "caffeinate: system + Wi-Fi awake; display may sleep."
+            },
+            Hold.Systemd => if m.display {
+                "systemd: system, Wi-Fi and display stay awake."
+            } else {
+                "systemd: system + Wi-Fi awake; display may sleep."
+            },
+        }
+    } else {
+        "Nothing is holding your computer awake."
+    }
+}
+
+/// Recomputes the active deadline and dial length after a timing change while running.
+priv fn refresh_deadline(mut m: Model, moment: Moment) {
+    let duration = session_duration_ns(m, moment)
+    m.started_ns = moment.mono_ns
+    m.total_ns = duration
+    m.deadline_ns = if duration == 0u64 { 0u64 } else { moment.mono_ns + duration }
+    m.notice = ""
+    m.tone = .Calm
+}
+
+/// Reacts to a real timing change: a running session restarts from `moment`; a resting one drops
+/// any previous completion/stop/warning notice so the new selection starts with a clean footer.
+priv fn after_timing_change(mut m: Model, moment: Moment, changed: bool) {
+    if !changed { return }
+    if m.active {
+        refresh_deadline(mut m, moment)
+    } else {
+        m.notice = ""
+        m.tone = .Calm
+    }
+}
+
+/// Picks one of the four fixed presets. While active the new length restarts from `moment`.
+pub fn select_preset(mut m: Model, index: u64, moment: Moment) -> WakeCmd {
+    if index >= FIXED_COUNT { return .None }
+    let same = m.timing is .Preset && m.preset == index
+    m.timing = .Preset
+    m.preset = index
+    m.quick_open = false
+    after_timing_change(mut m, moment, !same)
+    .None
+}
+
+/// Selects open-ended mode: stay awake until stopped. Restarting an active session drops its
+/// deadline and dial length, so the ring stays full.
+pub fn select_open(mut m: Model, moment: Moment) -> WakeCmd {
+    let same = m.timing is .Open
+    m.timing = .Open
+    m.quick_open = true
+    after_timing_change(mut m, moment, !same)
+    .None
+}
+
+/// Switches back to the Quick tab, restoring the last Quick choice (a fixed preset or ∞).
+pub fn select_quick(mut m: Model, moment: Moment) -> WakeCmd {
+    if m.quick_open {
+        select_open(mut m, moment)
+    } else {
+        select_preset(mut m, m.preset, moment)
+    }
+}
+
+/// Clamps custom hours to `1..=24`.
+fn clamp_hours(hours: u64) -> u64 {
+    if hours < MIN_CUSTOM_HOURS { MIN_CUSTOM_HOURS } else if hours > MAX_CUSTOM_HOURS { MAX_CUSTOM_HOURS } else { hours }
+}
+
+/// Applies a typed or nudged custom-hour value, selecting the Hours tab. A running session
+/// restarts only when the clamped value or timing actually changes.
+pub fn set_hours(mut m: Model, hours: u64, moment: Moment) {
+    let value = clamp_hours(hours)
+    let changed = value != m.custom_hours || !(m.timing is .Hours)
+    m.custom_hours = value
+    m.timing = .Hours
+    after_timing_change(mut m, moment, changed)
+}
+
+/// Applies a typed clock target, selecting the Until tab. A running session restarts only when
+/// the target minute or timing actually changes.
+pub fn set_until(mut m: Model, minute_of_day: u64, moment: Moment) {
+    let target = minute_of_day % 1440u64
+    let changed = target != m.until_minute || !(m.timing is .Until)
+    m.until_minute = target
+    m.timing = .Until
+    after_timing_change(mut m, moment, changed)
+}
+
+/// Selects the custom-hours timing without changing the stored hour count.
+pub fn select_hours(mut m: Model, moment: Moment) -> WakeCmd {
+    let same = m.timing is .Hours
+    m.timing = .Hours
+    after_timing_change(mut m, moment, !same)
+    .None
+}
+
+/// Selects the clock-time timing without changing the stored target time.
+pub fn select_until(mut m: Model, moment: Moment) -> WakeCmd {
+    let same = m.timing is .Until
+    m.timing = .Until
+    after_timing_change(mut m, moment, !same)
+    .None
+}
+
+/// Adjusts the custom hour count by one (clamped to `1..=24`) and selects custom hours. While
+/// active, a changed value restarts the deadline from `moment`; pressing further at the clamp
+/// while already selected leaves a running timer alone.
+pub fn step_hours(mut m: Model, later: bool, moment: Moment) -> WakeCmd {
+    let next: u64 = if later {
+        if m.custom_hours < MAX_CUSTOM_HOURS { m.custom_hours + CUSTOM_HOURS_STEP } else { m.custom_hours }
+    } else {
+        if m.custom_hours > MIN_CUSTOM_HOURS { m.custom_hours - CUSTOM_HOURS_STEP } else { m.custom_hours }
+    }
+    set_hours(mut m, next, moment)
+    .None
+}
+
+/// Starts a resting session or stops an active one, returning the platform work to perform.
+pub fn toggle_session(mut m: Model, moment: Moment) -> WakeCmd {
+    if m.active {
+        m.active = false
+        m.started_ns = 0u64
+        m.deadline_ns = 0u64
+        m.total_ns = 0u64
+        m.notice = "Stopped. Your computer can sleep now."
+        m.tone = .Calm
+        return .Release
+    }
+    let duration = session_duration_ns(m, moment)
+    m.active = true
+    m.started_ns = moment.mono_ns
+    m.total_ns = duration
+    m.deadline_ns = if duration == 0u64 { 0u64 } else { moment.mono_ns + duration }
+    m.notice = ""
+    m.tone = .Calm
+    .Acquire
+}
+
+/// Toggles the display setting. If a session is running, asks the platform layer to re-acquire
+/// so the new scope takes effect immediately.
+pub fn toggle_display(mut m: Model) -> WakeCmd {
+    m.display = !m.display
+    if m.active { .Acquire } else { .None }
+}
+
+/// Timer heartbeat. Returns `.Release` exactly once when a timed session reaches its deadline.
+pub fn tick(mut m: Model, now_ns: u64) -> WakeCmd {
+    if !m.active || m.timing is .Open || m.deadline_ns == 0u64 || now_ns < m.deadline_ns { return .None }
+    m.active = false
+    m.started_ns = 0u64
+    m.deadline_ns = 0u64
+    m.total_ns = 0u64
+    m.served += 1u64
+    m.notice = "Timer finished. Your computer can sleep now."
+    m.tone = .Good
+    .Release
+}
+
+/// Records a successful hold. `pid` is a detached helper on macOS/Linux and `0` on Windows.
+pub fn attach_hold(mut m: Model, hold: Hold, pid: u32) {
+    m.hold = hold
+    m.helper_pid = pid
+}
+
+/// Records a failed hold: the session unwinds so the UI never claims to keep a machine awake
+/// when it could not.
+pub fn fail_acquire(mut m: Model, message: str) {
+    m.active = false
+    m.started_ns = 0u64
+    m.deadline_ns = 0u64
+    m.total_ns = 0u64
+    m.hold = .Rest
+    m.helper_pid = 0u32
+    m.notice = message.clone()
+    m.tone = .Warn
+}
+
+/// Records that a release finished, whether it was manual, timer-driven, or a re-acquire's
+/// first step. The copy and tone already set by the transition stay untouched.
+pub fn release_done(mut m: Model) {
+    m.hold = .Rest
+    m.helper_pid = 0u32
+}
+
+priv fn has_notice(m: Model) -> bool {
+    m.notice.len() > 0u64
+}
+
+test "fixed presets cover 15m, 30m, 1h and 2h" {
+    assert FIXED_COUNT == 4u64
+    assert duration_for_preset(0u64) == 15u64 * NS_PER_MINUTE
+    assert duration_for_preset(1u64) == 30u64 * NS_PER_MINUTE
+    assert duration_for_preset(2u64) == 3600u64 * NS_PER_SECOND
+    assert duration_for_preset(3u64) == 7200u64 * NS_PER_SECOND
+    assert duration_for_preset(4u64) == 0u64
+}
+
+test "a fresh model previews 30 minutes and holds nothing" {
+    let m = Model {}
+    assert m.timing is .Preset && m.preset == 1u64 && !m.active && m.display
+    assert m.hold is .Rest && m.tone is .Calm
+    assert time_label(m, 100u64) == "30:00"
+    assert dial_caption(m) == ""
+    assert progress(m, 100u64) == 1.0
+    assert status_line(m) == "Nothing is holding your computer awake."
+}
+
+test "starting a finite session sets a deadline and counts down with a draining ring" {
+    let m = Model {}
+    let t0: u64 = 1_000_000_000u64
+    let moment = Moment { mono_ns: t0 }
+    assert toggle_session(mut m, moment) is .Acquire
+    assert m.active && m.started_ns == t0
+    assert m.deadline_ns == t0 + 30u64 * NS_PER_MINUTE
+    assert m.total_ns == 30u64 * NS_PER_MINUTE
+    assert time_label(m, t0) == "30:00"
+    assert time_label(m, t0 + 1u64) == "30:00"
+    assert time_label(m, t0 + NS_PER_SECOND) == "29:59"
+    assert time_label(m, t0 + 60u64 * NS_PER_SECOND) == "29:00"
+    assert dial_caption(m) == ""
+    assert std.f32.abs(progress(m, t0 + 15u64 * NS_PER_MINUTE) - 0.5) < 0.0001
+    assert progress(m, t0 + 30u64 * NS_PER_MINUTE) == 0.0
+}
+
+test "the timer releases once at the deadline and keeps a served count" {
+    let m = Model {}
+    let t0: u64 = 50_000_000_000u64
+    let _ = toggle_session(mut m, Moment { mono_ns: t0 })
+    let deadline = m.deadline_ns
+    assert tick(mut m, deadline - 1u64) is .None
+    assert m.active && m.served == 0u64
+    assert tick(mut m, deadline) is .Release
+    assert !m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64 && m.served == 1u64
+    assert m.tone is .Good && m.notice == "Timer finished. Your computer can sleep now."
+    assert time_label(m, deadline) == "30:00"
+    assert tick(mut m, deadline + 1u64) is .None
+    assert m.served == 1u64
+}
+
+test "open-ended sessions never expire and display an infinity sign" {
+    let m = Model {}
+    assert select_open(mut m, Moment {}) is .None
+    let t0: u64 = 7_000_000_000u64
+    assert toggle_session(mut m, Moment { mono_ns: t0 }) is .Acquire
+    assert m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64 && is_open_ended(m)
+    assert time_label(m, t0 + 99_000_000_000_000u64) == "∞"
+    assert progress(m, t0 + 99_000_000_000_000u64) == 1.0
+    assert tick(mut m, std.u64.MAX) is .None
+    assert m.active && m.served == 0u64
+    assert dial_caption(m) == "OPEN-ENDED"
+}
+
+test "two-hour format includes hours and minutes round up to the next second" {
+    let m = Model {}
+    let _ = select_preset(mut m, 3u64, Moment {})
+    let t0: u64 = 500u64
+    assert time_label(m, t0) == "2:00:00"
+    let _ = toggle_session(mut m, Moment { mono_ns: t0 })
+    assert time_label(m, t0 + 1_500_000_000u64) == "1:59:59"
+    assert time_label(m, t0 + 3600u64 * NS_PER_SECOND) == "1:00:00"
+    assert time_label(m, m.deadline_ns) == "00:00"
+}
+
+test "stopping resets the countdown and hands the release to the platform layer" {
+    let m = Model {}
+    let _ = toggle_session(mut m, Moment { mono_ns: 10u64 })
+    attach_hold(mut m, .Windows, 0u32)
+    assert status_line(m) == "Win32: system, Wi-Fi and display stay awake."
+    assert toggle_session(mut m, Moment { mono_ns: 20u64 }) is .Release
+    assert !m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64
+    assert m.tone is .Calm && m.notice == "Stopped. Your computer can sleep now."
+    release_done(mut m)
+    assert m.hold is .Rest && m.helper_pid == 0u32
+    assert status_line(m) == "Stopped. Your computer can sleep now."
+}
+
+test "changing preset while active restarts the full duration without touching the hold" {
+    let m = Model {}
+    let t0: u64 = 100_000_000_000u64
+    let _ = toggle_session(mut m, Moment { mono_ns: t0 })
+    attach_hold(mut m, .Caffeinate, 4242u32)
+    let later = Moment { mono_ns: t0 + 10u64 * NS_PER_MINUTE }
+    assert select_preset(mut m, 0u64, later) is .None
+    assert m.active && m.preset == 0u64 && m.timing is .Preset
+    assert m.started_ns == later.mono_ns && m.deadline_ns == later.mono_ns + 15u64 * NS_PER_MINUTE
+    assert m.hold is .Caffeinate && m.helper_pid == 4242u32
+    assert time_label(m, later.mono_ns) == "15:00"
+    assert select_preset(mut m, 9u64, later) is .None && m.preset == 0u64
+}
+
+test "display toggle re-acquires only while a session is active" {
+    let m = Model {}
+    assert toggle_display(mut m) is .None && !m.display
+    assert toggle_display(mut m) is .None && m.display
+    let _ = toggle_session(mut m, Moment { mono_ns: 1u64 })
+    assert toggle_display(mut m) is .Acquire && !m.display
+    assert toggle_display(mut m) is .Acquire && m.display
+}
+
+test "a failed acquire unwinds the session and surfaces a warning" {
+    let m = Model {}
+    let _ = toggle_session(mut m, Moment { mono_ns: 1u64 })
+    attach_hold(mut m, .Systemd, 99u32)
+    fail_acquire(mut m, "systemd-inhibit not found. Install systemd to continue.")
+    assert !m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64
+    assert m.hold is .Rest && m.helper_pid == 0u32
+    assert m.tone is .Warn && m.notice == "systemd-inhibit not found. Install systemd to continue."
+    release_done(mut m)
+    assert m.tone is .Warn && m.notice == "systemd-inhibit not found. Install systemd to continue."
+}
+
+test "status copy names each platform's hold and reflects the display scope" {
+    let m = Model {}
+    let _ = toggle_session(mut m, Moment { mono_ns: 1u64 })
+    attach_hold(mut m, .Windows, 0u32)
+    assert status_line(m) == "Win32: system, Wi-Fi and display stay awake."
+    assert toggle_display(mut m) is .Acquire
+    assert status_line(m) == "Win32: system + Wi-Fi awake; display may sleep."
+    attach_hold(mut m, .Caffeinate, 5u32)
+    assert status_line(m) == "caffeinate: system + Wi-Fi awake; display may sleep."
+    attach_hold(mut m, .Systemd, 6u32)
+    assert status_line(m) == "systemd: system + Wi-Fi awake; display may sleep."
+    assert toggle_display(mut m) is .Acquire
+    assert status_line(m) == "systemd: system, Wi-Fi and display stay awake."
+    attach_hold(mut m, .Caffeinate, 5u32)
+    assert status_line(m) == "caffeinate: system, Wi-Fi and display stay awake."
+}
+
+test "custom hours default to three, preview on the dial and clamp between 1 and 24" {
+    let m = Model {}
+    let _ = select_hours(mut m, Moment {})
+    assert is_custom_hours(m) && m.custom_hours == 3u64
+    assert time_label(m, 0u64) == "3:00:00"
+    assert dial_caption(m) == ""
+    assert progress(m, 0u64) == 1.0
+    for _ in 0..30u64 { let _ = step_hours(mut m, true, Moment {}) }
+    assert m.custom_hours == 24u64 && is_custom_hours(m)
+    assert time_label(m, 0u64) == "24:00:00"
+    for _ in 0..30u64 { let _ = step_hours(mut m, false, Moment {}) }
+    assert m.custom_hours == 1u64 && is_custom_hours(m)
+    assert time_label(m, 0u64) == "1:00:00"
+    let _ = step_hours(mut m, true, Moment {})
+    assert m.custom_hours == 2u64
+}
+
+test "a custom-hours session starts with exactly that many hours and drains over that total" {
+    let m = Model {}
+    let _ = step_hours(mut m, true, Moment {})
+    let _ = step_hours(mut m, true, Moment {})
+    assert m.custom_hours == 5u64
+    let t0: u64 = 800_000_000_000u64
+    let moment = Moment { mono_ns: t0, local_sec_of_day: 10u64 * 3600u64 }
+    assert toggle_session(mut m, moment) is .Acquire
+    assert m.total_ns == 5u64 * 3600u64 * NS_PER_SECOND
+    assert m.deadline_ns == t0 + m.total_ns
+    assert time_label(m, t0) == "5:00:00"
+    assert dial_caption(m) == ""
+    assert std.f32.abs(progress(m, t0 + 90u64 * NS_PER_MINUTE) - 0.7) < 0.0001
+    assert tick(mut m, m.deadline_ns) is .Release
+    assert m.served == 1u64 && !m.active
+}
+
+test "until delay targets the next local clock time, rolling over to tomorrow when needed" {
+    let six_thirty: u64 = 6u64 * 3600u64 + 30u64 * 60u64
+    let seven: u64 = 7u64 * 3600u64
+    let target: u64 = 7u64 * 60u64
+    assert until_delay_ns(six_thirty, 0u64, target) == 30u64 * NS_PER_MINUTE
+    // At exactly 7:00:00 the next 7:00 AM is a full day away.
+    assert until_delay_ns(seven, 0u64, target) == SECONDS_PER_DAY * NS_PER_SECOND
+    // Half a second past 7:00, the wait is one day minus half a second.
+    assert until_delay_ns(seven, 500_000_000u64, target) == SECONDS_PER_DAY * NS_PER_SECOND - 500_000_000u64
+    // 11:45 PM until 12:00 AM is fifteen minutes.
+    let late: u64 = 23u64 * 3600u64 + 45u64 * 60u64
+    assert until_delay_ns(late, 0u64, 0u64) == 15u64 * NS_PER_MINUTE
+}
+
+test "clock labels use padded 24-hour time" {
+    assert clock_label(0u64) == "00:00"
+    assert clock_label(7u64 * 60u64) == "07:00"
+    assert clock_label(9u64 * 60u64 + 5u64) == "09:05"
+    assert clock_label(11u64 * 60u64 + 45u64) == "11:45"
+    assert clock_label(12u64 * 60u64) == "12:00"
+    assert clock_label(13u64 * 60u64 + 30u64) == "13:30"
+    assert clock_label(23u64 * 60u64 + 45u64) == "23:45"
+    assert clock_label(24u64 * 60u64) == "00:00"
+}
+
+test "awake-until previews a clock time, then counts down to the next occurrence" {
+    let m = Model {}
+    assert select_until(mut m, Moment {}) is .None
+    assert is_until(m) && m.until_minute == 420u64
+    assert time_label(m, 123u64) == "07:00"
+    assert dial_caption(m) == "AWAKE UNTIL"
+    assert progress(m, 123u64) == 1.0
+    // 22:30 local until 7:00 AM is 8.5 hours.
+    let t0: u64 = 5_000_000_000u64
+    let moment = Moment { mono_ns: t0, local_sec_of_day: 22u64 * 3600u64 + 30u64 * 60u64 }
+    assert toggle_session(mut m, moment) is .Acquire
+    assert m.total_ns == 8u64 * 3600u64 * NS_PER_SECOND + 30u64 * NS_PER_MINUTE
+    assert time_label(m, t0) == "8:30:00"
+    assert dial_caption(m) == "AWAKE UNTIL 07:00"
+    assert std.f32.abs(progress(m, t0 + 255u64 * NS_PER_MINUTE) - 0.5) < 0.001
+    assert std.f32.abs(progress(m, t0 + 425u64 * NS_PER_MINUTE) - 0.16666667) < 0.001
+    assert tick(mut m, m.deadline_ns) is .Release
+    assert !m.active && time_label(m, m.deadline_ns) == "07:00"
+}
+
+test "24-hour clock parts round-trip and clamp into valid targets" {
+    assert until_from_parts(7u64, 15u64) == 7u64 * 60u64 + 15u64
+    assert until_from_parts(0u64, 0u64) == 0u64
+    assert until_from_parts(21u64, 30u64) == 21u64 * 60u64 + 30u64
+    assert until_from_parts(23u64, 59u64) == 1439u64
+    assert until_from_parts(0u64, 99u64) == 59u64
+    assert until_from_parts(99u64, 5u64) == 23u64 * 60u64 + 5u64
+    assert until_hour(420u64) == 7u64 && until_minute_part(420u64) == 0u64
+    assert until_hour(0u64) == 0u64
+    assert until_hour(21u64 * 60u64 + 30u64) == 21u64 && until_minute_part(21u64 * 60u64 + 30u64) == 30u64
+    assert until_hour(24u64 * 60u64 + 13u64 * 60u64 + 30u64) == 13u64
+}
+
+test "set_until retargets an active session and leaves it alone when the target is unchanged" {
+    let m = Model {}
+    set_until(mut m, 375u64, Moment {}) // 6:15 AM
+    assert is_until(m) && m.until_minute == 375u64
+    let start = Moment { mono_ns: 1_000u64, local_sec_of_day: 6u64 * 3600u64 }
+    assert toggle_session(mut m, start) is .Acquire
+    assert m.deadline_ns == start.mono_ns + 15u64 * NS_PER_MINUTE
+    let before = m.deadline_ns
+    let later = Moment { mono_ns: 200_000_000_000u64, local_sec_of_day: 6u64 * 3600u64 + 200u64 }
+    set_until(mut m, 390u64, later) // 6:30 AM, 29m40s away from 6:00:20
+    assert m.until_minute == 390u64
+    assert m.deadline_ns == later.mono_ns + 30u64 * NS_PER_MINUTE - 200u64 * NS_PER_SECOND
+    assert m.deadline_ns != before
+    let settled = m.deadline_ns
+    set_until(mut m, 390u64, Moment { mono_ns: 999_000_000_000u64, local_sec_of_day: 7u64 * 3600u64 })
+    assert m.deadline_ns == settled
+}
+
+test "Quick tab remembers whether the last choice was a fixed preset or open-ended" {
+    let m = Model {}
+    let _ = select_hours(mut m, Moment {})
+    assert !is_quick(m)
+    let _ = select_quick(mut m, Moment {})
+    assert is_quick(m) && m.timing is .Preset && m.preset == 1u64
+    let _ = select_open(mut m, Moment {})
+    let _ = select_until(mut m, Moment {})
+    let _ = select_quick(mut m, Moment {})
+    assert is_quick(m) && m.timing is .Open
+    let _ = select_preset(mut m, 2u64, Moment {})
+    let _ = select_hours(mut m, Moment {})
+    let _ = select_quick(mut m, Moment {})
+    assert m.timing is .Preset && m.preset == 2u64
+}
+
+test "selecting custom hours or until while running switches timing and restarts from that moment" {
+    let m = Model {}
+    let t0: u64 = 10_000_000_000u64
+    let start = Moment { mono_ns: t0, local_sec_of_day: 1u64 * 3600u64 + 30u64 * 60u64 }
+    let _ = toggle_session(mut m, start)
+    assert m.timing is .Preset && m.deadline_ns == t0 + 30u64 * NS_PER_MINUTE
+    let later = Moment { mono_ns: t0 + 60u64 * NS_PER_SECOND, local_sec_of_day: 1u64 * 3600u64 + 31u64 * 60u64 }
+    let _ = select_hours(mut m, later)
+    assert is_custom_hours(m) && m.active
+    assert m.total_ns == 3u64 * 3600u64 * NS_PER_SECOND
+    assert m.started_ns == later.mono_ns && m.deadline_ns == later.mono_ns + m.total_ns
+    let _ = select_until(mut m, later)
+    assert is_until(m) && m.active
+    // 1:31 AM until 7:00 AM is 5 hours 29 minutes.
+    assert m.total_ns == 5u64 * 3600u64 * NS_PER_SECOND + 29u64 * NS_PER_MINUTE
+    let _ = select_open(mut m, later)
+    assert is_open_ended(m) && m.active && m.deadline_ns == 0u64 && m.total_ns == 0u64
+}
+
+test "changing timing while resting clears an old completion or stop notice" {
+    let m = Model {}
+    let _ = toggle_session(mut m, Moment { mono_ns: 1_000u64 })
+    assert tick(mut m, m.deadline_ns) is .Release
+    assert m.tone is .Good && has_notice(m)
+    // Re-selecting the same timing leaves the completion notice alone.
+    let _ = select_preset(mut m, 1u64, Moment {})
+    assert has_notice(m) && m.tone is .Good
+    let _ = select_hours(mut m, Moment {})
+    assert !has_notice(m) && m.tone is .Calm && is_custom_hours(m)
+    // A manual stop notice clears as soon as the resting Hours value really changes.
+    let _ = toggle_session(mut m, Moment { mono_ns: 2_000u64 })
+    let _ = toggle_session(mut m, Moment { mono_ns: 3_000u64 })
+    assert has_notice(m) && m.notice == "Stopped. Your computer can sleep now."
+    set_hours(mut m, m.custom_hours, Moment {})
+    assert has_notice(m)
+    set_hours(mut m, 4u64, Moment {})
+    assert !has_notice(m) && m.tone is .Calm && m.custom_hours == 4u64
+}
+
+test "stepping hours restarts a running timer only when the value actually changes" {
+    let m = Model {}
+    let start = Moment { mono_ns: 1_000u64 }
+    let _ = toggle_session(mut m, start)
+    let later = Moment { mono_ns: 9_000_000_000u64 }
+    let _ = step_hours(mut m, true, later)
+    assert m.active && is_custom_hours(m) && m.custom_hours == 4u64
+    assert m.started_ns == later.mono_ns && m.deadline_ns == later.mono_ns + 4u64 * 3600u64 * NS_PER_SECOND
+    for _ in 0..25u64 { let _ = step_hours(mut m, true, Moment { mono_ns: later.mono_ns + 50_000_000_000u64 }) }
+    assert m.custom_hours == 24u64
+    let settled = m.deadline_ns
+    let _ = step_hours(mut m, true, Moment { mono_ns: later.mono_ns + 90_000_000_000u64 })
+    assert m.custom_hours == 24u64 && m.deadline_ns == settled
+    let _ = step_hours(mut m, false, Moment { mono_ns: later.mono_ns + 90_000_000_000u64 })
+    assert m.custom_hours == 23u64 && m.deadline_ns == later.mono_ns + 90_000_000_000u64 + 23u64 * 3600u64 * NS_PER_SECOND
+}

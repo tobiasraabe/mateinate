@@ -1,0 +1,112 @@
+/// Mateinate: a traditional mate / chimarrao keep-awake app built with Blood and its native `ui` package.
+/// Run `blood run` in this folder, or build a native binary with `blood build`.
+namespace mateinate
+
+/// Wires the pure session state, the platform hold, and the window together. The ambient
+/// providers cover the window host, clock, child-process helpers on macOS/Linux, and the Windows
+/// power symbol used by `platform.blood` (pruned on other targets).
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower } {
+        ui.run(WIN_TITLE, WIN_W, WIN_H, AppState {}, draw, |mut s, move msg, move cmds| {
+            match msg {
+                .Tick(epoch) => {
+                    // Stale timer callbacks from before a stop/restart carry an old epoch.
+                    if epoch == s.epoch && s.model.active && !is_open_ended(s.model) {
+                        let now = std.perf.now_ns()
+                        let was_active = s.model.active
+                        let water_before = water_level(s, now)
+                        let cmd = tick(mut s.model, now)
+                        apply_wake_cmd(mut s.model, cmd)
+                        if was_active && !s.model.active {
+                            s.epoch += 1u64
+                            start_water_anim(mut s, now, false, water_before)
+                            if anim_running(s, now) {
+                                cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(s.epoch))
+                            }
+                        } else if s.model.active {
+                            cmds.after(std.time.millis(TICK_MS), .Tick(epoch))
+                        }
+                    }
+                },
+                .AnimTick(epoch) => {
+                    let now = std.perf.now_ns()
+                    if epoch == s.epoch && anim_running(s, now) {
+                        cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(epoch))
+                    }
+                },
+                .Quit => {
+                    s.epoch += 1u64
+                    if s.model.active {
+                        let cmd = toggle_session(mut s.model, now_moment())
+                        apply_wake_cmd(mut s.model, cmd)
+                    }
+                    cmds.quit()
+                },
+                other => {
+                    let moment = now_moment()
+                    let now_before = std.perf.now_ns()
+                    let water_before = water_level(s, now_before)
+                    let was_active = s.model.active
+                    let cmd: WakeCmd = match other {
+                        .Toggle => {
+                            sync_drafts(mut s)
+                            toggle_session(mut s.model, moment)
+                        },
+                        .Preset(i) => select_preset(mut s.model, i, moment),
+                        .Open => select_open(mut s.model, moment),
+                        .ModeQuick => choose_mode(mut s, 0u8, moment),
+                        .ModeHours => choose_mode(mut s, 1u8, moment),
+                        .ModeUntil => choose_mode(mut s, 2u8, moment),
+                        .HoursEarlier => {
+                            nudge_hours(mut s, false, moment)
+                            .None
+                        },
+                        .HoursLater => {
+                            nudge_hours(mut s, true, moment)
+                            .None
+                        },
+                        .HoursEdited(text) => {
+                            edit_hours(mut s, text, moment)
+                            .None
+                        },
+                        .WheelHours(dy) => {
+                            wheel_hours(mut s, dy, moment)
+                            .None
+                        },
+                        .HourEdited(text) => {
+                            edit_hour(mut s, text, moment)
+                            .None
+                        },
+                        .WheelHour(dy) => {
+                            wheel_hour(mut s, dy, moment)
+                            .None
+                        },
+                        .MinuteEdited(text) => {
+                            edit_minute(mut s, text, moment)
+                            .None
+                        },
+                        .WheelMinute(dy) => {
+                            wheel_minute(mut s, dy, moment)
+                            .None
+                        },
+                        .ToggleDisplay => toggle_display(mut s.model),
+                        _ => .None,
+                    }
+                    s.epoch += 1u64
+                    apply_wake_cmd(mut s.model, cmd)
+                    let now = std.perf.now_ns()
+                    if s.model.active != was_active {
+                        start_water_anim(mut s, now, s.model.active, water_before)
+                    }
+                    if anim_running(s, now) {
+                        cmds.after(std.time.millis(ANIM_TICK_MS), .AnimTick(s.epoch))
+                    }
+                    if s.model.active && !is_open_ended(s.model) {
+                        cmds.after(std.time.millis(TICK_MS), .Tick(s.epoch))
+                    }
+                },
+            }
+            cmds
+        })
+    }
+}
