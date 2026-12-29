@@ -213,6 +213,7 @@ overrides:
     depends:
       - libc6 (>= 2.35)
       - libgcc-s1
+      - libglib2.0-0
       - libwayland-client0
       - libxcb1
       - libxcb-randr0

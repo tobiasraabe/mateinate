@@ -24,43 +24,25 @@ pub extern service DesktopTray {
 
 /// A second launch restores the existing window.
 pub fn tray_claim_single_instance() -> bool needs { DesktopTray } {
-    if std.os.target() is .Windows | .MacOs {
-        DesktopTray.single_instance_claim(0u32) != 0u32
-    } else {
-        true
-    }
+    DesktopTray.single_instance_claim(0u32) != 0u32
 }
 
 pub fn tray_attach(host: u64) -> bool needs { DesktopTray } {
-    if std.os.target() is .Windows | .MacOs {
-        DesktopTray.attach_host(host) != 0u32
-    } else {
-        false
-    }
+    DesktopTray.attach_host(host) != 0u32
 }
 
 /// Hides a visible window to the tray. Returns false when no tray icon is active.
 pub fn tray_hide(host: u64) -> bool needs { DesktopTray } {
-    if std.os.target() is .Windows | .MacOs {
-        DesktopTray.hide_host(host) != 0u32
-    } else {
-        false
-    }
+    DesktopTray.hide_host(host) != 0u32
 }
 
 pub fn tray_window_hidden() -> bool needs { DesktopTray } {
-    if std.os.target() is .Windows | .MacOs {
-        DesktopTray.window_hidden() != 0u32
-    } else {
-        false
-    }
+    DesktopTray.window_hidden() != 0u32
 }
 
 /// Removes the tray icon and restores the original window procedure on shutdown.
 pub fn tray_destroy() needs { DesktopTray } {
-    if std.os.target() is .Windows | .MacOs {
-        let _ = DesktopTray.destroy()
-    }
+    let _ = DesktopTray.destroy()
 }
 
 const ES_CONTINUOUS: u32 = 0x80000000u32
@@ -269,10 +251,7 @@ test "tray helpers are inert when no tray window is attached" {
 test "the single-instance lock can be claimed and released" {
     provide { DesktopTray } {
         // Never signal or contend with the user’s running app during tests.
-        let claimed = if std.os.target() is .Windows | .MacOs {
-            DesktopTray.single_instance_claim(1u32) == 1u32
-        } else { tray_claim_single_instance() }
-        assert claimed
+        assert DesktopTray.single_instance_claim(1u32) == 1u32
         tray_destroy()
     }
 }
