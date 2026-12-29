@@ -2,8 +2,22 @@
 /// Run `blood run` in this folder, or build a native binary with `blood build`.
 namespace mateinate
 
-const HIDDEN_POLL_MS: u64 = 90u64
-const HIDDEN_CLOCK_NS: u64 = 90_000_000u64
+// Check the absolute deadline even if no UI timer or input is pending.
+fn background_wait(m: Model, now: u64) -> u64 {
+    if !m.active || is_open_ended(m) { return 1000u64 }
+    if now >= m.deadline_ns { return 0u64 }
+    let ms = (m.deadline_ns - now + 999999u64) / 1000000u64
+    if ms < 1000u64 { ms } else { 1000u64 }
+}
+
+fn background_tick(mut s: AppState, now: u64) needs { WinPower, std.sys.Process } {
+    let cmd = tick(mut s.model, now)
+    if cmd is .Release {
+        s.epoch += 1u64
+        apply_wake_cmd(mut s.model, cmd)
+        start_water_anim(mut s, now, false, 0.0)
+    }
+}
 
 /// Wires the pure session state, the platform hold, the tray behavior, and the window together.
 /// The ambient providers cover the window host, clock, child-process helpers on macOS/Linux, the
@@ -60,7 +74,6 @@ pub fn main() -> u8 {
         // release) keep firing, and redraws from the current model as soon as it is shown again.
         let hidden = tray_window_hidden()
         let last_active = false
-        let last_clock_ns = std.perf.now_ns()
         loop {
             let now_hidden = tray_window_hidden()
             if now_hidden != hidden {
@@ -77,7 +90,7 @@ pub fn main() -> u8 {
             }
             let alive = ui.Window.poll_inputs_with(
                 mut sh,
-                if hidden { HIDDEN_POLL_MS } else { 16u64 },
+                if hidden { background_wait(state.model, std.perf.now_ns()) } else { 16u64 },
                 mut ev,
                 mut w,
                 mut state,
@@ -91,14 +104,7 @@ pub fn main() -> u8 {
                 saved = choices
             }
             if !alive { break }
-            if hidden && w.next_deadline_ns() is .Some(_) {
-                // Timers fire when the scene clock sees an event; nudge it while hidden.
-                let now = std.perf.now_ns()
-                if now - last_clock_ns >= HIDDEN_CLOCK_NS {
-                    last_clock_ns = now
-                    let _ = sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
-                }
-            }
+            if hidden { background_tick(mut state, std.perf.now_ns()) }
         }
         if state.model.active { apply_wake_cmd(mut state.model, .Release) }
         0u8
@@ -216,4 +222,19 @@ fn on_msg(
         },
     }
     cmds
+}
+
+test "background deadline releases once without scene frames or input" {
+    provide { WinPower, std.sys.SystemProcess } {
+        let s = AppState {}
+        s.model.active = true
+        s.model.deadline_ns = 10000001u64
+        assert background_wait(s.model, 1u64) == 10u64
+        background_tick(mut s, 10000000u64)
+        assert s.model.active
+        background_tick(mut s, 10000001u64)
+        background_tick(mut s, 20000000u64)
+        assert !s.model.active && s.model.hold is .Rest && s.model.served == 1u64
+        assert background_wait(s.model, 20000000u64) == 1000u64
+    }
 }
