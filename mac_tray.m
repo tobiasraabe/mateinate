@@ -16,7 +16,7 @@ static id observer;
 static void show(void) {
     if (!host) return;
     blood_ui_set_visible(host, 1);
-    [window deminiaturize:nil];
+    if (window.miniaturized) [window deminiaturize:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [window makeKeyAndOrderFront:nil];
 }
@@ -44,14 +44,30 @@ uint32_t mateinate_tray_hide_host(uint64_t h) {
 }
 
 // Forward resize, input and rendering callbacks to the original Blood delegate.
-@interface MateMenu : NSObject <NSWindowDelegate>
+@interface MateForwarder : NSObject
 @property(nonatomic,strong) id original;
 @end
-@implementation MateMenu
+@implementation MateForwarder
 - (BOOL)respondsToSelector:(SEL)sel {
     return [super respondsToSelector:sel] || [self.original respondsToSelector:sel];
 }
 - (id)forwardingTargetForSelector:(SEL)sel { return self.original; }
+@end
+
+// Finder and Dock relaunches are routed directly to the running application.
+@interface MateReopen : MateForwarder <NSApplicationDelegate>
+@end
+@implementation MateReopen
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    show();
+    return NO;
+}
+@end
+static MateReopen *dock;
+
+@interface MateMenu : MateForwarder <NSWindowDelegate>
+@end
+@implementation MateMenu
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (mateinate_tray_hide_host(host)) return NO;
     return [self.original windowShouldClose:sender];
@@ -93,6 +109,9 @@ uint32_t mateinate_tray_attach_host(uint64_t h) {
     host = h;
     for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Mateinate"]) { window = w; break; }
     if (!window) return 0;
+    dock = [MateReopen new];
+    dock.original = NSApp.delegate;
+    NSApp.delegate = dock;
     item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     if (!item) return 0;
     handler = [MateMenu new];
@@ -130,6 +149,8 @@ uint32_t mateinate_tray_window_hidden(void) {
     return window && (!window.visible || window.miniaturized);
 }
 uint32_t mateinate_tray_destroy(void) {
+    if (dock) NSApp.delegate = dock.original;
+    dock = nil;
     if (handler) window.delegate = handler.original;
     if (item) [NSStatusBar.systemStatusBar removeStatusItem:item];
     if (observer) [NSDistributedNotificationCenter.defaultCenter removeObserver:observer];
