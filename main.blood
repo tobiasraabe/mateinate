@@ -21,12 +21,9 @@ fn background_tick(mut s: AppState, now: u64) needs { WinPower, std.sys.Process 
 
 /// Wires the pure session state, the platform hold, the tray behavior, and the window together.
 /// The ambient providers cover the window host, clock, child-process helpers on macOS/Linux, the
-/// Windows power symbol and the Windows tray helper (both pruned on other targets).
+/// Windows power symbol and the platform tray helper.
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, WinTray, Preferences } {
-        // On Windows, a second launch must not create a second tray icon or window. The existing
-        // instance is asked to come forward (and this process exits quietly before opening any
-        // window). Other targets keep the ordinary behavior.
+    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, DesktopTray, Preferences } {
         if !tray_claim_single_instance() { return 0u8 }
 
         // On Windows the window is created hidden so no window or taskbar button flashes before
@@ -47,8 +44,6 @@ pub fn main() -> u8 {
         defer sh.close()
 
         let host = sh.host_handle()
-        // On Windows this installs the notification-area icon and hides the window before the
-        // first frame. Other targets keep the ordinary visible-window behavior.
         let tray_active = tray_attach(host)
         defer tray_destroy()
 
@@ -125,7 +120,7 @@ fn on_msg(
     move cmds: ui.Cmds<Msg>,
     tray_active: bool,
     host: u64,
-) -> ui.Cmds<Msg> needs { WinTray, WinPower, std.sys.Process, std.sys.Clock } {
+) -> ui.Cmds<Msg> needs { DesktopTray, WinPower, std.sys.Process, std.sys.Clock } {
     match msg {
         .Tick(epoch) => {
             // Stale timer callbacks from before a stop/restart carry an old epoch.
@@ -247,13 +242,13 @@ test "background deadline releases once without scene frames or input" {
     }
 }
 
-fn tray_command(m: Model, now: u64) -> u64 needs { WinTray } {
-    if std.os.target() is .Windows {
+fn tray_command(m: Model, now: u64) -> u64 needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
         let active = if m.active { 1u64 } else { 0u64 }
         let display = if m.display { 2u64 } else { 0u64 }
         let forever = if is_open_ended(m) { 4u64 } else { 0u64 }
         let seconds = if m.active && !is_open_ended(m) { remaining_secs(m, now) } else { 0u64 }
-        WinTray.poll(active + display + forever, seconds)
+        DesktopTray.poll(active + display + forever, seconds)
     } else { 0u64 }
 }
 

@@ -12,10 +12,8 @@ pub extern service WinPower {
     fn set_thread_execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
 }
 
-/// Notification-area integration implemented in `win_tray.c`. Compiled only on Windows; other
-/// targets keep the ordinary visible-window behavior.
-@target(os = "windows")
-pub extern service WinTray {
+/// Platform tray callbacks run on the UI thread.
+pub extern service DesktopTray {
     fn single_instance_claim(testing: u32) -> u32 = "mateinate_single_instance_claim";
     fn attach_host(host: u64) -> u32 = "mateinate_tray_attach_host";
     fn hide_host(host: u64) -> u32 = "mateinate_tray_hide_host";
@@ -24,50 +22,44 @@ pub extern service WinTray {
     fn destroy() -> u32 = "mateinate_tray_destroy";
 }
 
-/// Claims the per-session single-instance lock on Windows. Returns false when another instance is
-/// already running; that instance is asked to show and foreground its window and this process
-/// should exit quietly. Always true on other targets (no Windows tray/background behavior there).
-pub fn tray_claim_single_instance() -> bool needs { WinTray } {
-    if std.os.target() is .Windows {
-        WinTray.single_instance_claim(0u32) != 0u32
+/// A second launch restores the existing window.
+pub fn tray_claim_single_instance() -> bool needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
+        DesktopTray.single_instance_claim(0u32) != 0u32
     } else {
         true
     }
 }
 
-/// Starts in the Windows notification area (hidden window + tray icon). Returns false on other
-/// targets or if the tray icon could not be installed, in which case the window stays normal.
-pub fn tray_attach(host: u64) -> bool needs { WinTray } {
-    if std.os.target() is .Windows {
-        WinTray.attach_host(host) != 0u32
+pub fn tray_attach(host: u64) -> bool needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
+        DesktopTray.attach_host(host) != 0u32
     } else {
         false
     }
 }
 
 /// Hides a visible window to the tray. Returns false when no tray icon is active.
-pub fn tray_hide(host: u64) -> bool needs { WinTray } {
-    if std.os.target() is .Windows {
-        WinTray.hide_host(host) != 0u32
+pub fn tray_hide(host: u64) -> bool needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
+        DesktopTray.hide_host(host) != 0u32
     } else {
         false
     }
 }
 
-/// Whether the tray-managed window is currently hidden in the notification area. Always false on
-/// other targets, where the window is an ordinary visible window.
-pub fn tray_window_hidden() -> bool needs { WinTray } {
-    if std.os.target() is .Windows {
-        WinTray.window_hidden() != 0u32
+pub fn tray_window_hidden() -> bool needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
+        DesktopTray.window_hidden() != 0u32
     } else {
         false
     }
 }
 
 /// Removes the tray icon and restores the original window procedure on shutdown.
-pub fn tray_destroy() needs { WinTray } {
-    if std.os.target() is .Windows {
-        let _ = WinTray.destroy()
+pub fn tray_destroy() needs { DesktopTray } {
+    if std.os.target() is .Windows | .MacOs {
+        let _ = DesktopTray.destroy()
     }
 }
 
@@ -264,7 +256,7 @@ test "Windows accepts a continuous power request and releases it" {
 
 test "tray helpers are inert when no tray window is attached" {
     if std.os.target() is .Windows {
-        provide { WinTray } {
+        provide { DesktopTray } {
             assert !tray_window_hidden()
             assert !tray_hide(0u64)
             tray_destroy()
@@ -275,14 +267,9 @@ test "tray helpers are inert when no tray window is attached" {
 }
 
 test "the single-instance lock can be claimed and released" {
-    provide { WinTray } {
+    provide { DesktopTray } {
         // Never signal or contend with the user’s running app during tests.
-        let claimed = if std.os.target() is .Windows {
-            WinTray.single_instance_claim(1u32) == 1u32
-        } else {
-            tray_claim_single_instance()
-        }
-        assert claimed
+        if std.os.target() is .Windows | .MacOs { assert DesktopTray.single_instance_claim(1u32) == 1u32 }
         tray_destroy()
     }
 }
