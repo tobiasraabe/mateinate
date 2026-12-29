@@ -4,59 +4,35 @@ A traditional mate / chimarrão–themed keep-awake app, built in [Blood](https:
 
 Repository: [github.com/tobiasraabe/mateinate](https://github.com/tobiasraabe/mateinate)
 
-![Mateinate keeping the computer awake](docs/screenshots/steeping.png)
+![Serra at night, adding yerba, pouring hot water and ready](docs/screenshots/serra.png)
 
-Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The UI keeps the header, dial and active strip truthful, so it never pretends to keep a machine awake after a failed request.
+Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The UI keeps the header, timer and active strip truthful, so it never pretends to keep a machine awake after a failed request.
 
 ## What it does
 
 - **Three explicit timing tabs** — **Quick**, **Hours**, **Until**. One tab is active at a time and only that mode's input is shown; switching tabs or changing a value while active restarts the countdown from now.
   - **Quick** is the default: fixed `15m` / `30m` / `1h` / `2h` chips and `∞` (open-ended). The last Quick choice is remembered when you come back from another tab.
-  - **Hours** is a real editable number field: type any whole number from **1–24**, or use the small `−` / `+` nudges. The dial previews `3:00:00`, `7:00:00`, and so on.
+  - **Hours** is a real editable number field: type any whole number from **1–24**, or use the small `−` / `+` nudges. The timer previews `3:00:00`, `7:00:00`, and so on.
   - **Until** is a typed **24-hour clock field**: `until [21] : [30]`. Hours accept `00–23` and minutes `00–59`; there is no AM/PM switch. Invalid drafts never change the stored target and normalize back when you switch tabs or press Start.
 - **Mouse-wheel number editing** — while in **Hours**, scroll anywhere over the tile to step the value; in **Until**, scroll over the hour or minute field to change that part. Wheel up increases, wheel down decreases. Custom hours clamp at `1` and `24`; clock fields wrap (`23 → 00`, `00 → 23`; `59 → 00`, `00 → 59`). Small trackpad deltas accumulate so one gentle swipe is one step, not a burst.
 - **Real OS holds** — Windows uses `SetThreadExecutionState`; macOS uses `caffeinate -dims -w <pid>`; Linux uses `systemd-inhibit --mode=block` with a watchdog helper.
 - **System + Wi-Fi first, display optional** — a session always holds the system awake, which keeps the network stack and Wi-Fi alive. **Keep the screen on** is a separate, description-free toggle: turn it off and the display may dim or sleep while the machine and its network stay up.
-- **Chimarrao water animation** — at rest the gourd is dry and centered. On activation a Brazilian hot-water thermos slides in from the right, tilts, pours a golden stream into the gourd, fills it, then settles upright beside it with steam and rising bubbles. On deactivation the thermos withdraws, the water drains out, and the gourd glides back to its dry resting pose.
-- **Countdown dial** — an amber bottle-cap gauge drains toward the deadline, with a cream bead at the leading edge. The numerals auto-fit inside the round disc: short values use 40 pt, while long 24-hour countdowns such as `24:00:00` or `23:59:57` step down to 29 pt so they stay clear of the ring. Open-ended sessions get a slowly orbiting terracotta sweep; Until previews the target clock time, and active Until sessions count down with `AWAKE UNTIL 21:30` under the numerals.
-- **Compact active strip** — only while running, two small pills appear under the dial: `System + Wi-Fi awake` and either `Screen stays on` or `Screen may sleep`.
+- **Serra landscape** — A moonlit valley turns to daylight when a session starts. Yerba falls into the gourd before the thermos pours hot water. Stop or let the timer expire to return to night.
+- **Countdown** — The large timer above the valley uses smaller type for long durations. Open-ended sessions show ∞. Until shows the target clock time before starting and a countdown with the target underneath while active.
+- **Compact active strip** — only while running, two small pills appear under the timer: `System + Wi-Fi awake` and either `Screen stays on` or `Screen may sleep`.
 - **Traditional mate art & app icon** — the gourd, bombilla and Brazilian hot-water thermos, with warm label yellow, bottle-glass greens, cream paper and a terracotta accent. No third-party branding. The matching app icon is embedded in the Windows executable and used for Explorer, taskbar, title bar and Alt-Tab.
 - **Safe cleanup** — stopping, timer expiry, closing the window, or pressing `Esc` releases the hold. If the app crashes, the macOS and Linux helpers also exit on their own.
 - **Cross-platform UI** — one Blood `ui` layout for all three desktops; no network access, no background service or tray process.
 
-### Chimarrao pour & drain animation
+### How the scene works
 
-![Chimarrao pour and drain animation](docs/animations/chimarrao.gif)
+The native Blood UI paints the sky and hills behind a separate foreground canvas. Both layers occupy the same 480 × 204 point area. The countdown and hold status have their own space above and below the artwork.
 
-No Bloodshot required: this is native runtime UI, not a pre-rendered film. The animation is a pure pose function over time (`scene_pose` in `screen.blood`) painted by one `ui.canvas` inside the dial.
+- **First 2.2 seconds** — The sun rises, the packet tips and the gourd fills with yerba.
+- **Next 2 seconds** — The thermos moves into position, pours and returns upright. GPU-driven steam and bubbles continue while the session is active.
+- **Stop or expiry** — The water drains and night returns over 0.9 seconds. Stopping during sunrise fades the partially lit sky without starting a pour.
 
-- **Activation (2.0 s):** thermos slides in (`0–420 ms`) → tilts toward the gourd (`380–660 ms`) → stream appears and water rises (`560–1,500 ms`) → thermos tilts back (`1,500–1,760 ms`) → settles upright beside the gourd. Water moves from whichever level was on screen (usually dry) to full; the mate heap darkens and shrinks into the water, a ripple arc appears, and steam begins.
-- **Deactivation (0.9 s):** the thermos withdraws (`0–380 ms`), the gourd glides back to center, and the water smoothly drains to dry. If activation is stopped mid-pour, the drain starts from the currently visible water level; restarting mid-drain fills from that level.
-- **Frame driving:** while a transition is running, `AnimTick` messages request redraws every `16 ms` (`~60 fps`). Every callback is epoch-tagged, so stale chains are ignored when the user toggles again. Steady-state bubbles and steam use GPU `Drift` strokes, so they keep moving without rebuilding the window.
-- **Budget:** the scene uses one canvas with about 24 strokes and fewer than 80 triangles, comfortably below Blood's `256`-stroke / `128`-triangle per-canvas limits. Tests assert zero dropped strokes/triangles even at mid-pour.
-
-**Why not Bloodshot?** [Bloodshot](https://github.com/anomalyco/bloodshot) is a code-first offline film studio (3D, path tracing, simulation, NLE, audio) that targets Blood `0.0.23`, not an interactive UI animation library. It could pre-render a cinematic clip or GIF for a README, but it cannot drive a live app window and would add a separate toolchain/runtime dependency. Blood's own `ui.canvas` with a small time-based pose state machine gives a crisp vector animation directly at runtime, works on every target the app already supports, and reacts correctly to mid-animation user input.
-
-### What was removed to keep it calm
-
-- No decorative `TONIGHT'S INFUSION`, `CUP NO. 01 · WINDOWS`, or `CHIMARRÃO · STAY AWAKE` subtitle lines.
-- No permanent side-by-side custom stepper tiles; the mode tabs own exactly one input.
-- No duplicate caption under the dial for presets/hours.
-- No two large always-visible `SYSTEM` / `DISPLAY` tiles; the compact active strip appears only while running.
-- **No text below the button and no footer at all.** The window is a compact 520×668. Stop/completion copy is gone; only a real acquisition failure surfaces, as a red warning pill inside the dial card.
-- No `ESC` keycap and no hint sentence explaining the modes; the tabs speak for themselves.
-
-| Quick (resting, dry gourd) | Quick (active, display may sleep) |
-| --- | --- |
-| ![Quick mode](docs/screenshots/resting.png) | ![Quick active with display auto](docs/screenshots/steeping-display-auto.png) |
-
-| Hours: typed value preview | Until: typed 24-hour clock field |
-| --- | --- |
-| ![Seven custom hours](docs/screenshots/hours.png) | ![Until 21:30](docs/screenshots/until.png) |
-
-| Until: active | Open-ended |
-| --- | --- |
-| ![Awake until 21:30](docs/screenshots/until-active.png) | ![Open-ended active](docs/screenshots/open-ended.png) |
+The timer starts immediately. The animation never delays a hold or its release.
 
 ## Run it
 
@@ -98,7 +74,7 @@ No administrator rights are needed at runtime on any platform.
 | **Hours** | Typed number `1–24` (plus small `−` / `+` nudges and mouse wheel) | `N:00:00` | Countdown over `N` hours |
 | **Until** | Typed 24-hour `HH : MM` (`00–23` / `00–59`, mouse wheel on each field) | Target time, e.g. `21:30` | Countdown + `AWAKE UNTIL 21:30` |
 
-- Typing a valid value updates the dial immediately; an empty or out-of-range draft never changes the stored target and is normalized on tab switch or Start.
+- Typing a valid value updates the timer immediately; an empty or out-of-range draft never changes the stored target and is normalized on tab switch or Start.
 - `Until` means the next occurrence of that local clock time: if it is still ahead today, it means today; if it has passed (or is the current minute), it means tomorrow.
 - The wait is computed from local wall-clock fields, so a daylight-saving transition during the wait can shift the actual wake-up instant by the offset.
 - Changing any mode or value while a session is running restarts the timer from that moment without releasing the OS hold. Switching modes while resting clears any old completion/stop notice.
@@ -129,7 +105,7 @@ A practical caveat: this prevents the operating system from sleeping the machine
 - `Tab` / `Shift+Tab` moves focus, including into the editable fields; `Enter` or `Space` activates focused tabs, chips, nudges and the main button; fields accept typing, selection, copy/paste and normal caret keys.
 - `Ctrl+A` selects a field's current value, so typing a new number replaces it.
 - `Esc` closes the window and releases the hold.
-- The timer ticks five times per second, but countdown labels only change once per second; the ring is animated by a UI spring, bubbles/steam by GPU drift, and the pour/drain transition at roughly 60 fps while it runs.
+- The timer ticks five times per second, but countdown labels only change once per second; GPU drift animates bubbles and steam, and the pour/drain transition at roughly 60 fps while it runs.
 
 ## App icon
 
@@ -138,7 +114,6 @@ A practical caveat: this prevents the operating system from sleeping the machine
 | `assets/mateinate.svg` | Editable vector source: label-yellow rounded tile, dark gourd and bombilla, green mate heap, terracotta dots. |
 | `assets/mateinate-512.png` | Transparent 512 px raster for documentation, Linux `.desktop` / icon themes and further platform packaging. |
 | `assets/mateinate.ico` | Multi-resolution Windows icon (16, 24, 32, 48, 64, 128, 256 px). |
-| `docs/animations/chimarrao.gif` | Captured live pour → active → drain sequence. |
 
 `package.blood` embeds `assets/mateinate.ico` plus `VERSIONINFO` strings (`ProductName`, `FileDescription`, `CompanyName`, `LegalCopyright`) directly into the PE through Blood's `windows: Windows { .. }` manifest section. Explorer and the taskbar read that embedded group; Blood's `ui` package loads group 1 from the same executable for the window title bar and Alt-Tab, so no separate icon file is needed at runtime.
 
@@ -148,7 +123,7 @@ A practical caveat: this prevents the operating system from sleeping the machine
 | --- | --- |
 | `core.blood` | Pure session model: Quick presets, `quick_open` memory, custom hours clamping, 24-hour clock part helpers, "until" delay math, countdown formatting, progress, notice clearing, hold/release/acquire command vocabulary. No clock reads or OS calls. 22 unit tests. |
 | `platform.blood` | Platform layer: Windows direct FFI to `kernel32!SetThreadExecutionState`; macOS/Linux detached helper processes via `std.sys.spawn_io`; `now_moment` reads monotonic + local wall clocks. 2 tests. |
-| `screen.blood` | Entire visual design, adaptive countdown font, editable-field and wheel draft logic, mode tabs, chimarrao pose math + canvas art, accessible labels and eleven headless layout/edit/routing/animation tests. |
+| `screen.blood` | Entire visual design, adaptive countdown font, editable-field and wheel draft logic, mode tabs, chimarrao pose math + canvas art, accessible labels and headless layout/edit/routing/animation tests. |
 | `main.blood` | `ui.run` wiring, epoch-based timer and animation scheduling, ambient service providers. |
 | `package.blood` | Dependencies (`ui`, `motion`), Windows icon/version metadata, GUI subsystem, and the `SetThreadExecutionState` FFI symbol allowlist. |
 
@@ -162,11 +137,11 @@ A practical caveat: this prevents the operating system from sleeping the machine
 
 On Linux the display option adds `idle` to the logind inhibitor; whether that also keeps the physical screen lit depends on the desktop environment honoring logind idle inhibitors. The active strip shows what is held; if a helper cannot start, the session unwinds and a warning pill names what failed.
 
-### Cross-platform status
+### Cross-platform status before the Serra redesign
 
 Verified in this workspace with Blood `0.0.26`:
 
-- **Windows 11 x64** — `check`, `lint`, 35/35 tests, production build (`mateinate.exe`, 520×668 window, Windows GUI subsystem, embedded icon + version info), live window run. Scripted through Quick, custom Hours typing (including the 24-hour `24:00:00` / `23:59:57` fit check) and mouse wheel, typed 24-hour Until (`21:30`) and wheel on both time fields, display on/off, open-ended, Start/Stop, and `Esc` close (exit code 0). Captured the 2 s pour and 0.9 s drain animations frame by frame into the GIF above.
+- **Windows 11 x64** — `check`, `lint`, 35/35 tests, production build (`mateinate.exe`, 520×668 window, Windows GUI subsystem, embedded icon + version info), live window run. Scripted through Quick, custom Hours typing (including the 24-hour `24:00:00` / `23:59:57` fit check) and mouse wheel, typed 24-hour Until (`21:30`) and wheel on both time fields, display on/off, open-ended, Start/Stop, and `Esc` close (exit code 0). Captured the 2 s pour and 0.9 s drain animations frame by frame in the original design.
 - **Linux x86-64 (Ubuntu 22.04 WSL, Clang 19)** — `check`, 35/35 native tests, and `blood build` succeeded. The window itself was not launched under WSL because `wgpu-native` v29 and the desktop development stack are not installed there.
 - **macOS arm64** — `blood build --emit ir --target macos-arm64` compiles cleanly. Not executed on Mac hardware in this workspace.
 
@@ -174,7 +149,7 @@ Verified in this workspace with Blood `0.0.26`:
 
 - Blood is pre-alpha; this project pins package versions in `package.lock`.
 - Unsupported targets (for example WebAssembly) show a warning instead of claiming the machine is held awake.
-- If a helper cannot start, the session unwinds, the button returns to **Start**, and a red warning pill under the dial explains what failed.
+- If a helper cannot start, the session unwinds, the button returns to **Start**, and a red warning pill under the timer explains what failed.
 
 ## License
 

@@ -1,5 +1,4 @@
-/// Mateinate's window: a traditional mate / chimarrao dial, three explicit timing modes
-/// (Quick / Hours / Until), the optional screen-awake layer, and an icon-matched palette.
+/// Serra landscape, preparation animation and keep-awake controls.
 namespace mateinate
 
 pub const WIN_TITLE: str = "Mateinate"
@@ -10,8 +9,9 @@ pub const ANIM_TICK_MS: i64 = 16
 pub const WHEEL_STEP_PT: f32 = 20.0
 
 /// Chimarrao pour / drain timings in nanoseconds.
-pub const POUR_NS: u64 = 2_000_000_000u64
+pub const POUR_NS: u64 = 4_200_000_000u64
 pub const DRAIN_NS: u64 = 900_000_000u64
+const PREP_NS: u64 = 2_200_000_000u64
 const POUR_SLIDE_NS: u64 = 420_000_000u64
 const POUR_TILT_START_NS: u64 = 380_000_000u64
 const POUR_TILT_DUR_NS: u64 = 280_000_000u64
@@ -64,6 +64,10 @@ pub struct AppState {
     /// `pour_start_ns == 0` means steady state (water 0 when resting, 1 when active).
     pour_start_ns: u64 = 0u64
     pour_from_water: f32 = 0.0
+    from_day: f32 = 0.0
+    from_yerba: f32 = 0.0
+    from_shift: f32 = 0.0
+    from_thermos: f32 = 0.0
     pour_to_active: bool = false
 }
 
@@ -204,6 +208,10 @@ pub fn wheel_minute(mut s: AppState, dy: f32, moment: Moment) {
 /// and stream strength (`0..1`).
 @derive(Copy, Eq, Show)
 pub struct ScenePose {
+    daylight: f32
+    yerba: f32
+    packet: f32
+    grains: f32
     water: f32
     gourd_shift: f32
     thermos: f32
@@ -229,7 +237,7 @@ pub fn water_level(s: AppState, now_ns: u64) -> f32 {
     if s.pour_start_ns == 0u64 { return target }
     let elapsed: u64 = if now_ns > s.pour_start_ns { now_ns - s.pour_start_ns } else { 0u64 }
     if s.pour_to_active {
-        let t = smooth01(ramp(elapsed, POUR_WATER_START_NS, POUR_WATER_END_NS - POUR_WATER_START_NS))
+        let t = smooth01(ramp(elapsed, PREP_NS + POUR_WATER_START_NS, POUR_WATER_END_NS - POUR_WATER_START_NS))
         s.pour_from_water + (1.0 - s.pour_from_water) * t
     } else {
         let t = smooth01(ramp(elapsed, 0u64, DRAIN_NS))
@@ -248,7 +256,14 @@ pub fn anim_running(s: AppState, now_ns: u64) -> bool {
 /// screen just before the state changed. Callers capture that level before flipping `active` or
 /// before a failed re-acquire unwinds an active session.
 pub fn start_water_anim(mut s: AppState, now_ns: u64, to_active: bool, from_water: f32) {
+    // The model has already switched. Sample the old animation before replacing it.
     let current = ui.clamp01(from_water)
+    let before = scene_pose(s, now_ns)
+    let steady = s.pour_start_ns == 0u64
+    s.from_day = if steady { current } else { before.daylight }
+    s.from_yerba = if steady { current } else { before.yerba }
+    s.from_shift = if steady { current } else { before.gourd_shift }
+    s.from_thermos = if steady { current } else { before.thermos }
     if to_active {
         if current < 0.999 {
             s.pour_start_ns = now_ns
@@ -260,7 +275,7 @@ pub fn start_water_anim(mut s: AppState, now_ns: u64, to_active: bool, from_wate
             s.pour_to_active = true
         }
     } else {
-        if current > 0.001 {
+        if current > 0.001 || s.from_day > 0.001 {
             s.pour_start_ns = now_ns
             s.pour_from_water = current
             s.pour_to_active = false
@@ -278,24 +293,30 @@ pub fn scene_pose(s: AppState, now_ns: u64) -> ScenePose {
     let water = water_level(s, now_ns)
     if s.pour_start_ns == 0u64 {
         if s.model.active {
-            return ScenePose { water: 1.0, gourd_shift: 1.0, thermos: 1.0, tilt: 0.0, stream: 0.0 }
+            return ScenePose { daylight: 1.0, yerba: 1.0, packet: 0.0, grains: 0.0, water: 1.0, gourd_shift: 1.0, thermos: 1.0, tilt: 0.0, stream: 0.0 }
         }
-        return ScenePose { water: 0.0, gourd_shift: 0.0, thermos: 0.0, tilt: 0.0, stream: 0.0 }
+        return ScenePose { daylight: 0.0, yerba: 0.0, packet: 0.0, grains: 0.0, water: 0.0, gourd_shift: 0.0, thermos: 0.0, tilt: 0.0, stream: 0.0 }
     }
     let elapsed: u64 = if now_ns > s.pour_start_ns { now_ns - s.pour_start_ns } else { 0u64 }
     if s.pour_to_active {
-        let slide = smooth01(ramp(elapsed, 0u64, POUR_SLIDE_NS))
-        let tilt_in = smooth01(ramp(elapsed, POUR_TILT_START_NS, POUR_TILT_DUR_NS))
-        let tilt_out = smooth01(ramp(elapsed, POUR_UNTILT_START_NS, POUR_UNTILT_DUR_NS))
+        let daylight = s.from_day + (1.0 - s.from_day) * smooth01(ramp(elapsed, 0u64, 1_500_000_000u64))
+        let packet = smooth01(ramp(elapsed, 750_000_000u64, 420_000_000u64))
+            * (1.0 - smooth01(ramp(elapsed, 1_850_000_000u64, 350_000_000u64)))
+        let grains = ramp(elapsed, 1_170_000_000u64, 680_000_000u64)
+        let yerba = s.from_yerba + (1.0 - s.from_yerba) * smooth01(ramp(elapsed, 1_300_000_000u64, 550_000_000u64))
+        let pouring = if elapsed > PREP_NS { elapsed - PREP_NS } else { 0u64 }
+        let slide = smooth01(ramp(pouring, 0u64, POUR_SLIDE_NS))
+        let tilt_in = smooth01(ramp(pouring, POUR_TILT_START_NS, POUR_TILT_DUR_NS))
+        let tilt_out = smooth01(ramp(pouring, POUR_UNTILT_START_NS, POUR_UNTILT_DUR_NS))
         let tilt = tilt_in * (1.0 - tilt_out)
-        let stream_in = smooth01(ramp(elapsed, POUR_STREAM_START_NS, POUR_STREAM_RISE_NS))
-        let stream_out = 1.0 - smooth01(ramp(elapsed, POUR_STREAM_FALL_START_NS, POUR_STREAM_FALL_NS))
+        let stream_in = smooth01(ramp(pouring, POUR_STREAM_START_NS, POUR_STREAM_RISE_NS))
+        let stream_out = 1.0 - smooth01(ramp(pouring, POUR_STREAM_FALL_START_NS, POUR_STREAM_FALL_NS))
         let stream = std.num.min<f32>(stream_in, stream_out)
-        ScenePose { water, gourd_shift: slide, thermos: slide, tilt, stream }
+        ScenePose { daylight, packet, grains, yerba, water, gourd_shift: s.from_shift + (1.0 - s.from_shift) * slide, thermos: s.from_thermos + (1.0 - s.from_thermos) * slide, tilt, stream }
     } else {
         let thermos = 1.0 - smooth01(ramp(elapsed, 0u64, DRAIN_THERMOS_NS))
         let glide = 1.0 - smooth01(ramp(elapsed, 0u64, DRAIN_NS))
-        ScenePose { water, gourd_shift: glide, thermos, tilt: 0.0, stream: 0.0 }
+        ScenePose { daylight: s.from_day * glide, yerba: s.from_yerba * glide, packet: 0.0, grains: 0.0, water, gourd_shift: s.from_shift * glide, thermos: s.from_thermos * thermos, tilt: 0.0, stream: 0.0 }
     }
 }
 
@@ -303,24 +324,20 @@ pub fn scene_pose(s: AppState, now_ns: u64) -> ScenePose {
 // Palette: bottle-glass greens, warm mate-label yellow, cream paper, terracotta.
 // ---------------------------------------------------------------------------
 
-priv fn c_bg() -> ui.Color { ui.Color.from_rgb(0x06120Eu32, 1.0) }
-priv fn c_bg_deep() -> ui.Color { ui.Color.from_rgb(0x030A08u32, 1.0) }
-priv fn c_hero_top() -> ui.Color { ui.Color.from_rgb(0x184231u32, 1.0) }
-priv fn c_hero_bot() -> ui.Color { ui.Color.from_rgb(0x0A2118u32, 1.0) }
-priv fn c_surface() -> ui.Color { ui.Color.from_rgb(0x0D241Bu32, 1.0) }
-priv fn c_surface_hi() -> ui.Color { ui.Color.from_rgb(0x14382Au32, 1.0) }
-priv fn c_surface_lo() -> ui.Color { ui.Color.from_rgb(0x0A1C15u32, 1.0) }
-priv fn c_field() -> ui.Color { ui.Color.from_rgb(0x06140Fu32, 1.0) }
+priv fn paper() -> ui.Color { ui.Color.from_rgb(0xFFF8E6u32, 1.0) }
+priv fn forest() -> ui.Color { ui.Color.from_rgb(0x163E30u32, 1.0) }
+priv fn c_surface() -> ui.Color { paper() }
+priv fn c_surface_hi() -> ui.Color { ui.Color.from_rgb(0xEFEBD6u32, 1.0) }
+priv fn c_surface_lo() -> ui.Color { ui.Color.from_rgb(0xDDDCC3u32, 1.0) }
+priv fn c_field() -> ui.Color { ui.Color.from_rgb(0xFFFDF5u32, 1.0) }
 priv fn c_line() -> ui.Color { ui.Color.from_rgb(0x2F604Au32, 1.0) }
-priv fn c_line_soft() -> ui.Color { ui.Color.from_rgb(0x1E4535u32, 1.0) }
+priv fn c_line_soft() -> ui.Color { ui.Color.from_rgb(0xD6D4BEu32, 1.0) }
 priv fn c_cream() -> ui.Color { ui.Color.from_rgb(0xF4EAD0u32, 1.0) }
-priv fn c_cream_hi() -> ui.Color { ui.Color.from_rgb(0xFFF7E2u32, 1.0) }
 priv fn c_cream_dim() -> ui.Color { ui.Color.from_rgb(0xCFC4A9u32, 1.0) }
-priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0xA6B8ABu32, 1.0) }
+priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0x536A5Du32, 1.0) }
 priv fn c_faint() -> ui.Color { ui.Color.from_rgb(0x708B7Bu32, 1.0) }
 priv fn c_amber() -> ui.Color { ui.Color.from_rgb(0xF6C744u32, 1.0) }
 priv fn c_amber_hi() -> ui.Color { ui.Color.from_rgb(0xFFE07Au32, 1.0) }
-priv fn c_amber_lo() -> ui.Color { ui.Color.from_rgb(0xD8A52Bu32, 1.0) }
 priv fn c_red() -> ui.Color { ui.Color.from_rgb(0xE85C3Au32, 1.0) }
 priv fn c_red_soft() -> ui.Color { ui.Color.from_rgb(0xFFB6A2u32, 1.0) }
 priv fn c_green() -> ui.Color { ui.Color.from_rgb(0x94D47Eu32, 1.0) }
@@ -367,7 +384,7 @@ priv fn status_ink(m: Model) -> ui.Color {
 }
 
 // ---------------------------------------------------------------------------
-// Canvas art: brand mark, gourd, dial ring, display glyph.
+// Canvas art: brand mark, gourd, hills, display glyph.
 // ---------------------------------------------------------------------------
 
 /// Clockwise triangle fan in y-down canvas coordinates (matches `tri_solid` winding used by ui).
@@ -403,10 +420,16 @@ priv fn paint_mark(mut c: ui.canvas.Ctx) {
     dot_stroke(mut c, ui.canvas.Pt.new(32.0, 6.2), 3.7, c_red())
 }
 
+/// Map local artwork into the 480 x 204 landscape with room above the
+/// highest tilted cap and on both sides for the moving packet and flask.
+priv fn art_pt(x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(92.0 + x * 1.8, 44.0 + y * 1.8)
+}
+
 priv fn thermos_pt(px: f32, py: f32, angle: f32, lx: f32, ly: f32) -> ui.canvas.Pt {
     let c = std.f32.cos(angle)
     let s = std.f32.sin(angle)
-    ui.canvas.Pt.new(px + lx * c - ly * s, py + lx * s + ly * c)
+    art_pt(px + lx * c - ly * s, py + lx * s + ly * c)
 }
 
 priv fn thermos_line(mut c: ui.canvas.Ctx, px: f32, py: f32, angle: f32, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
@@ -416,6 +439,25 @@ priv fn thermos_line(mut c: ui.canvas.Ctx, px: f32, py: f32, angle: f32, x0: f32
         thermos_pt(px, py, angle, x1, y1),
         ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND },
     )
+}
+
+priv fn paint_yerba(mut c: ui.canvas.Ctx, pose: ScenePose) {
+    if pose.packet <= 0.0 { return }
+    let p = pose.packet
+    let x = 25.0 + 43.0 * p
+    let angle = 0.56 * p
+    thermos_line(mut c, x, 13.0, angle, -39.0, 0.0, -9.0, 0.0, 46.0, ui.Color.with_alpha(c_amber_hi(), p))
+    thermos_line(mut c, x, 13.0, angle, -9.0, -12.0, -9.0, 12.0, 6.0, ui.Color.with_alpha(c_red(), p))
+    thermos_line(mut c, x, 13.0, angle, -33.0, 4.0, -21.0, -4.0, 12.0, ui.Color.with_alpha(forest(), p))
+    if pose.grains > 0.0 && pose.grains < 1.0 {
+        for i in 0..22u64 {
+            let t = (pose.grains - i.to_f32() * 0.034) * 3.8
+            if t > 0.0 && t < 1.0 {
+                let dx = 10.0 + (i % 5u64).to_f32() * 1.6
+                dot_stroke(mut c, art_pt(x + t * dx, 13.0 + 16.0 * t * t), 4.0, if i % 2u64 == 0u64 { forest() } else { c_wet_green() })
+            }
+        }
+    }
 }
 
 /// The Brazilian hot-water thermos: deep green body with an amber band, steel neck,
@@ -437,26 +479,26 @@ priv fn paint_thermos(mut c: ui.canvas.Ctx, pose: ScenePose) {
     ui.canvas.Ctx.line(mut c, h1, h2, handle)
     ui.canvas.Ctx.line(mut c, h2, h3, handle)
     // Body, base, sheen and the amber label band.
-    thermos_line(mut c, px, py, angle, 0.0, -20.0, 0.0, 18.0, 20.0, c_thermos())
-    thermos_line(mut c, px, py, angle, -6.0, 20.0, 6.0, 20.0, 5.0, c_ink())
+    thermos_line(mut c, px, py, angle, 0.0, -20.0, 0.0, 18.0, 20.0 * 1.8, c_thermos())
+    thermos_line(mut c, px, py, angle, -6.0, 20.0, 6.0, 20.0, 5.0 * 1.8, c_ink())
     let sheen = ui.Color.with_alpha(c_thermos_hi(), 0.8)
-    thermos_line(mut c, px, py, angle, -5.0, -15.0, -5.0, 10.0, 2.2, sheen)
-    thermos_line(mut c, px, py, angle, -8.0, -3.0, 8.0, -3.0, 3.0, c_amber())
+    thermos_line(mut c, px, py, angle, -5.0, -15.0, -5.0, 10.0, 2.2 * 1.8, sheen)
+    thermos_line(mut c, px, py, angle, -8.0, -3.0, 8.0, -3.0, 3.0 * 1.8, c_amber())
     // Steel shoulder, neck, cup and push-button spout.
-    thermos_line(mut c, px, py, angle, -5.0, -27.0, 5.0, -27.0, 5.0, c_steel())
-    thermos_line(mut c, px, py, angle, 0.0, -33.0, 0.0, -24.0, 11.0, c_steel())
-    thermos_line(mut c, px, py, angle, -8.0, -37.0, 4.0, -37.0, 6.0, c_ink())
-    thermos_line(mut c, px, py, angle, -6.0, -38.0, -16.0, -35.0, 4.5, c_ink())
+    thermos_line(mut c, px, py, angle, -5.0, -27.0, 5.0, -27.0, 5.0 * 1.8, c_steel())
+    thermos_line(mut c, px, py, angle, 0.0, -33.0, 0.0, -24.0, 11.0 * 1.8, c_steel())
+    thermos_line(mut c, px, py, angle, -8.0, -37.0, 4.0, -37.0, 6.0 * 1.8, c_ink())
+    thermos_line(mut c, px, py, angle, -6.0, -38.0, -16.0, -35.0, 4.5 * 1.8, c_ink())
     dot_stroke(mut c, thermos_pt(px, py, angle, 4.0, -39.0), 4.6, c_red())
 }
 
-/// The full scene in one 170x90 canvas: gourd (dry or filled with golden water, wet mate heap,
+/// Foreground: gourd (dry or filled with golden water, wet mate heap,
 /// ripple, steam and bubbles) plus the thermos pouring a hot stream into it.
 priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
     let water = ui.clamp01(pose.water)
     let gx: f32 = 85.0 - 27.0 * ui.clamp01(pose.gourd_shift)
-    let rim = ui.canvas.Pt.new(gx - 3.0, 30.2)
-    let body_ink = ui.Color.mix_srgb(c_amber(), c_amber_hi(), water)
+    let rim = art_pt(gx - 3.0, 30.2)
+    let body_ink = ui.Color.mix_srgb(ui.Color.from_rgb(0xC96638u32, 1.0), ui.Color.from_rgb(0xA44428u32, 1.0), water)
     let heap_ink = ui.Color.mix_srgb(c_green(), c_wet_green(), water)
 
     // Thermos first, then the stream, then the gourd contents in front of the landing point.
@@ -467,16 +509,16 @@ priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
         let px: f32 = 133.0 - 14.0 * tilt + (1.0 - pose.thermos) * 40.0
         let py: f32 = 57.0 - 27.0 * tilt
         let tip = thermos_pt(px, py, angle, -16.0, -35.0)
-        let target = ui.canvas.Pt.new(gx - 3.0, 28.2)
-        let ctrl = ui.canvas.Pt.new(tip.x - 10.0, tip.y + 1.5)
+        let target = art_pt(gx + 2.0, 29.0)
+        let ctrl = ui.canvas.Pt.new(tip.x - 12.0, tip.y + 1.0)
         let s = ui.clamp01(pose.stream)
-        let stream_ink = ui.Color.with_alpha(c_water(), 0.92 * s)
+        let stream_ink = ui.Color.with_alpha(ui.Color.from_rgb(0xE78D24u32, 1.0), s)
         ui.canvas.Ctx.quad_bezier(mut c, tip, ctrl, target, ui.canvas.StrokeStyle {
-            width: 3.0 + 1.8 * s, ink: stream_ink, caps: ui.CAP_ROUND,
+            width: 4.0 + 3.0 * s, ink: stream_ink, caps: ui.CAP_ROUND,
         })
         let glint_ink = ui.Color.with_alpha(c_water_hi(), 0.9 * s)
         ui.canvas.Ctx.quad_bezier(mut c, ui.canvas.Pt.new(tip.x - 0.6, tip.y - 0.6), ctrl, target, ui.canvas.StrokeStyle {
-            width: 1.2 + 0.5 * s, ink: glint_ink, caps: ui.CAP_ROUND,
+            width: 1.5 + 1.0 * s, ink: glint_ink, caps: ui.CAP_ROUND,
         })
         dot_stroke(mut c, target, 5.6 * (0.4 + 0.6 * s), ui.Color.with_alpha(c_water_hi(), 0.85 * s))
     }
@@ -492,9 +534,9 @@ priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
         }
         ui.canvas.Ctx.quad_bezier(
             mut c,
-            ui.canvas.Pt.new(gx - 8.0, 21.0),
-            ui.canvas.Pt.new(gx - 15.0, 13.0),
-            ui.canvas.Pt.new(gx - 6.0, 5.0),
+            art_pt(gx - 8.0, 21.0),
+            art_pt(gx - 15.0, 13.0),
+            art_pt(gx - 6.0, 5.0),
             steam1,
         )
         let steam2 = ui.canvas.StrokeStyle {
@@ -505,36 +547,43 @@ priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
         }
         ui.canvas.Ctx.quad_bezier(
             mut c,
-            ui.canvas.Pt.new(gx + 2.0, 20.0),
-            ui.canvas.Pt.new(gx + 9.0, 12.0),
-            ui.canvas.Pt.new(gx + 2.0, 3.0),
+            art_pt(gx + 2.0, 20.0),
+            art_pt(gx + 9.0, 12.0),
+            art_pt(gx + 2.0, 3.0),
             steam2,
         )
     }
 
     // Gourd body and neck; richer color once wet.
-    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 52.0), 25.0, body_ink, 22u64)
-    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 28.0), 13.4, body_ink, 14u64)
+    fill_circle(mut c, art_pt(gx - 3.0, 52.0), 25.0 * 1.8, body_ink, 22u64)
+    fill_circle(mut c, art_pt(gx - 3.0, 28.0), 13.4 * 1.8, body_ink, 14u64)
     // Dark rim, then golden water filling the opening, with the mate heap partly submerged.
-    fill_circle(mut c, rim, 10.0, c_ink(), 12u64)
+    fill_circle(mut c, rim, 10.0 * 1.8, c_ink(), 12u64)
     if water > 0.01 {
-        fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, 30.4), 4.0 + 5.4 * water, c_water(), 10u64)
+        fill_circle(mut c, art_pt(gx - 3.0, 30.4), 7.2 + 9.72 * water, c_water(), 10u64)
     }
-    let heap_y: f32 = 31.8 + 0.3 * water
-    fill_circle(mut c, ui.canvas.Pt.new(gx - 3.0, heap_y), 6.3 - 1.4 * water, heap_ink, 10u64)
-    let leaf_ink = ui.Color.mix_srgb(c_amber_hi(), c_water_hi(), water)
-    dot_stroke(mut c, ui.canvas.Pt.new(gx - 7.2, heap_y - 0.6), 2.0, leaf_ink)
-    dot_stroke(mut c, ui.canvas.Pt.new(gx + 1.0, heap_y - 0.6), 2.0, leaf_ink)
+    if pose.yerba > 0.0 {
+        let heap_y: f32 = 31.8 + 0.3 * water
+        fill_circle(mut c, art_pt(gx - 3.0, heap_y), (11.34 - 2.52 * water) * pose.yerba, heap_ink, 10u64)
+        let leaf_ink = ui.Color.mix_srgb(c_amber_hi(), c_water_hi(), water)
+        dot_stroke(mut c, art_pt(gx - 7.2, heap_y - 0.6), 2.0, leaf_ink)
+        dot_stroke(mut c, art_pt(gx + 1.0, heap_y - 0.6), 2.0, leaf_ink)
+    }
+    paint_yerba(mut c, pose)
     // Bombilla leaning out to the upper right, with its little mouthpiece.
     ui.canvas.Ctx.line(
         mut c,
-        ui.canvas.Pt.new(gx, 35.0),
-        ui.canvas.Pt.new(gx + 27.0, 5.0),
-        ui.canvas.StrokeStyle { width: 3.0, ink: c_cream(), caps: ui.CAP_ROUND },
+        art_pt(gx, 35.0),
+        art_pt(gx + 12.0, -3.0),
+        ui.canvas.StrokeStyle { width: 5.0, ink: c_steel(), caps: ui.CAP_ROUND },
     )
-    dot_stroke(mut c, ui.canvas.Pt.new(gx + 27.2, 4.8), 4.3, c_amber_hi())
-    // A terracotta dot: a warm label accent on the gourd.
-    fill_circle(mut c, ui.canvas.Pt.new(gx - 11.0, 58.0), 3.2, c_red(), 8u64)
+    dot_stroke(mut c, art_pt(gx + 12.0, -3.0), 4.3 * 1.8, c_amber_hi())
+    let band = ui.canvas.StrokeStyle { width: 3.0, ink: c_amber_hi(), caps: ui.CAP_ROUND }
+    for i in 0..2u64 {
+        let y = 49.0 + 9.0 * i.to_f32()
+        ui.canvas.Ctx.quad_bezier(mut c, art_pt(gx - 26.0, y), art_pt(gx - 3.0, y + 6.0), art_pt(gx + 20.0, y), band)
+    }
+    fill_circle(mut c, art_pt(gx - 11.0, 58.0), 3.2 * 1.8, c_red(), 8u64)
     if water > 0.2 {
         let ripple = ui.canvas.StrokeStyle {
             width: 1.4
@@ -542,7 +591,7 @@ priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
             caps: ui.CAP_ROUND
             drift: .Breathe { period_ns: 1_300_000_000u64, low: 0.3 }
         }
-        ui.canvas.Ctx.arc(mut c, rim, 7.8, 0.2, 2.6, ripple)
+        ui.canvas.Ctx.arc(mut c, rim, 14.0, 0.2, 2.6, ripple)
     }
     if water > 0.12 {
         for i in 0..3u64 {
@@ -558,61 +607,44 @@ priv fn paint_chimarrao(mut c: ui.canvas.Ctx, pose: ScenePose) {
                 caps: ui.CAP_ROUND
                 drift: .Slide { period_ns: period }
             }
-            ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + 3.0, y0 - 19.0), st)
+            ui.canvas.Ctx.line(mut c, art_pt(x, y0), art_pt(x + 3.0, y0 - 19.0), st)
         }
     }
 }
 
-/// The 260 pt bottle-cap gauge: 48 knurled ticks, an amber track, a cream bead at the leading
-/// edge, and a slow terracotta sweep orbiting outside while an open-ended session runs.
-priv fn paint_ring(mut c: ui.canvas.Ctx, level: f32, active: bool, open: bool) {
-    let center = ui.canvas.Pt.new(c.bounds.w * 0.5, c.bounds.h * 0.5)
-    let tick_count: u64 = 48u64
-    for i in 0..tick_count {
-        let angle: f32 = motion.TAU * i.to_f32() / tick_count.to_f32()
-        let major = i % 4u64 == 0u64
-        let inner: f32 = if major { 115.0 } else { 118.5 }
-        let ink: ui.Color = if major {
-            ui.Color.with_alpha(c_cream(), 0.34)
-        } else {
-            ui.Color.with_alpha(c_cream(), 0.13)
-        }
-        let p0 = ui.canvas.Pt.new(center.x + std.f32.cos(angle) * inner, center.y + std.f32.sin(angle) * inner)
-        let p1 = ui.canvas.Pt.new(center.x + std.f32.cos(angle) * 122.5, center.y + std.f32.sin(angle) * 122.5)
-        ui.canvas.Ctx.line(mut c, p0, p1, ui.canvas.StrokeStyle { width: if major { 1.5 } else { 1.0 }, ink, caps: ui.CAP_ROUND })
-    }
-    ui.canvas.Ctx.ring(mut c, center, 126.5, 0.0, motion.TAU, 1.0, ui.canvas.StrokeStyle {
-        width: 1.0, ink: ui.Color.with_alpha(c_cream(), 0.12),
-    })
-    let a0: f32 = -1.5707964
-    let a1: f32 = a0 + motion.TAU
-    ui.canvas.Ctx.ring(mut c, center, 106.5, a0, a1, 1.0, ui.canvas.StrokeStyle {
-        width: 8.0, ink: ui.Color.from_rgb(0x1B4635u32, 0.96), caps: ui.CAP_ROUND,
-    })
-    ui.canvas.Ctx.ring(mut c, center, 106.5, a0, a1, level, ui.canvas.StrokeStyle {
-        width: 8.0, ink: c_amber(), caps: ui.CAP_ROUND,
-    })
-    if level > 0.004 && level < 0.996 {
-        let edge: f32 = a0 + motion.TAU * level
-        let bead = ui.canvas.Pt.new(center.x + std.f32.cos(edge) * 106.5, center.y + std.f32.sin(edge) * 106.5)
-        dot_stroke(mut c, bead, 4.4, c_cream_hi())
-    }
-    ui.canvas.Ctx.ring(mut c, center, 101.3, 0.0, motion.TAU, 1.0, ui.canvas.StrokeStyle {
-        width: 1.0, ink: ui.Color.with_alpha(c_amber(), 0.18),
-    })
-    if active && open {
-        let sweep = ui.canvas.StrokeStyle {
-            width: 2.5
-            ink: c_red()
-            caps: ui.CAP_ROUND
-            drift: .Spin { rad_per_s: 1.1 }
-        }
-        ui.canvas.Ctx.arc(mut c, center, 126.5, 0.35, 1.25, sweep)
+/// Hills are tessellated independently of the foreground so the triangle
+/// budget is independent of steam, grains and water.
+priv fn ridge(mut c: ui.canvas.Ctx, base: f32, amp: f32, phase: f32, ink: ui.Color) {
+    for i in 0..16u64 {
+        let x = i.to_f32() * 30.0
+        let a = ui.canvas.Pt.new(x, base + amp * std.f32.sin(x * 0.011 + phase))
+        let b = ui.canvas.Pt.new(x + 30.0, base + amp * std.f32.sin((x + 30.0) * 0.011 + phase))
+        // Overlap shared edges by one point to cover antialiased seams.
+        let foot = ui.canvas.Pt.new(x - 1.0, 204.0)
+        ui.canvas.Ctx.tri_solid(mut c, a, b, foot, ink, 0u32)
+        ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x - 2.0, 204.0), b, ui.canvas.Pt.new(x + 31.0, 204.0), ink, 0u32)
     }
 }
 
-/// Tiny monitor glyph for the display option: bright center when the screen stays on, dim
-/// crescent when it follows the system.
+priv fn landscape(mut c: ui.canvas.Ctx, day: f32, sky: ui.Color) {
+    let night = 1.0 - day
+    if night > 0.0 {
+        for i in 0..28u64 {
+            let x = 10.0 + ((i * 137u64) % 460u64).to_f32()
+            let y = 6.0 + ((i * i * 17u64 + i * 37u64) % 71u64).to_f32()
+            dot_stroke(mut c, ui.canvas.Pt.new(x, y), 2.0 + (i % 2u64).to_f32(), ui.Color.with_alpha(paper(), night))
+        }
+        dot_stroke(mut c, ui.canvas.Pt.new(80.0, 39.0), 48.0, ui.Color.with_alpha(paper(), night))
+        dot_stroke(mut c, ui.canvas.Pt.new(91.0, 32.0), 46.0, sky)
+    }
+    if day > 0.0 {
+        dot_stroke(mut c, ui.canvas.Pt.new(240.0, 139.0 - 57.0 * day), 148.0 * day, c_amber())
+    }
+    ridge(mut c, 107.0, 29.0, 4.1, ui.Color.mix_srgb(ui.Color.from_rgb(0x354369u32, 1.0), ui.Color.from_rgb(0xED9360u32, 1.0), day))
+    ridge(mut c, 131.0, 37.0, 0.3, ui.Color.mix_srgb(ui.Color.from_rgb(0x223856u32, 1.0), ui.Color.from_rgb(0x81964Bu32, 1.0), day))
+    ridge(mut c, 154.0, 24.0, 5.2, ui.Color.mix_srgb(ui.Color.from_rgb(0x142C3Bu32, 1.0), forest(), day))
+}
+
 priv fn paint_screen(mut c: ui.canvas.Ctx, on: bool) {
     let ink = if on { c_amber() } else { c_muted() }
     let st = ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }
@@ -648,7 +680,7 @@ priv fn draw_header(m: Model, mut v: ui.View<Msg>) {
         shadow_dy: 6.0
         shadow_alpha: 0.22
     })
-    let title = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_BOLD), color: .Some(c_cream()) })
+    let title = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_BOLD), color: .Some(forest()) })
     let active = m.active
     let pill_bg: ui.Color = if active {
         ui.Color.from_rgb(0x3A3412u32, 0.92)
@@ -706,7 +738,7 @@ priv fn draw_hold_pill(mut v: ui.View<Msg>, key: str, label: str, strong: bool) 
     }
 }
 
-/// A warning shown under the dial when a hold could not be acquired. Replaces the removed footer
+/// A warning shown below the hills when a hold could not be acquired. Replaces the removed footer
 /// for the only message that really needs a persistent home.
 priv fn draw_warning_pill(mut v: ui.View<Msg>, message: str) {
     let pill = v.style(ui.Style {
@@ -724,80 +756,47 @@ priv fn draw_warning_pill(mut v: ui.View<Msg>, message: str) {
     }
 }
 
-/// Keeps the big dial text inside the 198 pt disc: five characters or fewer get 40 pt, longer
-/// countdowns step down so `24:00:00` still has clear breathing room inside the circle.
 priv fn time_font_pt(label: str) -> f32 {
-    let n = label.len
-    if n <= 5u64 { 40.0 } else if n == 6u64 { 36.0 } else if n == 7u64 { 33.0 } else { 29.0 }
-}
-
-priv fn draw_dial(s: AppState, now_ns: u64, mut v: ui.View<Msg>) {
-    let target = progress(s.model, now_ns)
-    let level = v.spring("dial_level", target, motion.SETTLE)
-    let active = s.model.active
-    let open = is_open_ended(s.model)
-    let caption = dial_caption(s.model)
-    let pose = scene_pose(s, now_ns)
-    let time_text = time_label(s.model, now_ns)
-    let disc = v.style(ui.Style {
-        corners: .Circle
-        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x133427u32, 1.0), to: ui.Color.from_rgb(0x081A13u32, 1.0), vertical: true })
-        border_w: 1.0
-        border: .Some(ui.Color.with_alpha(c_line(), 0.85))
-        clip_children: true
-        shadow_blur: 24.0
-        shadow_dy: 10.0
-        shadow_alpha: 0.34
-    })
-    let time_st = v.style(ui.Style {
-        font: ui.Font.aligned(time_font_pt(time_text), ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
-        color: .Some(if active { c_amber_hi() } else { c_cream() })
-    })
-    let cap_st = v.style(ui.Style {
-        font: ui.Font.aligned(9.5, ui.FACE_BOLD, ui.TextAlign.Center)
-        color: .Some(if active { c_amber() } else { c_muted() })
-    })
-
-    v.stack("dial", ui.Box { w: .Fill, h: .Fixed { pt: 266.0 } }) { mut v =>
-        v.row("ring_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.canvas("ring", ui.Size { w: 260.0, h: 260.0 }, |mut c, _| paint_ring(mut c, level, active, open))
-        }
-        v.row("disc_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("disc", ui.Box { w: .Fixed { pt: 198.0 }, h: .Fixed { pt: 198.0 }, style: disc, align: .Center, justify: .Center, gap: 0.0 }) { mut v =>
-                v.canvas("scene", ui.Size { w: 170.0, h: 90.0 }, |mut c, _| paint_chimarrao(mut c, pose))
-                v.text_box("time", time_text, .Fill, .Hug, time_st)
-                if caption.len() > 0u64 {
-                    v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 3.0 })
-                    v.text_box("caption", caption, .Fill, .Hug, cap_st)
-                }
-            }
-        }
-    }
+    if label.len <= 5u64 { 56.0 } else { 46.0 }
 }
 
 priv fn draw_hero(s: AppState, now_ns: u64, mut v: ui.View<Msg>) {
-    let hero = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: c_hero_top(), to: c_hero_bot(), vertical: true })
-        radius: 28.0
-        squircle: true
-        border_w: 1.0
-        border: .Some(c_line())
-        clip_children: true
-        shadow_blur: 28.0
-        shadow_dy: 10.0
-        shadow_alpha: 0.32
-        pad: ui.Insets.all(14.0)
+    let pose = scene_pose(s, now_ns)
+    let sky = ui.Color.mix_srgb(ui.Color.from_rgb(0x14223Eu32, 1.0), paper(), pose.daylight)
+    let ink = if pose.daylight < 0.48 { paper() } else { forest() }
+    let hero = v.style(ui.Style { bg: .Some(sky), radius: 18.0, clip_children: true })
+    let label = time_label(s.model, now_ns)
+    let caption = dial_caption(s.model)
+    let time_st = v.style(ui.Style {
+        font: ui.Font.aligned(time_font_pt(label), ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+        color: .Some(ink)
     })
-    v.col("hero", ui.Box { h: .Fixed { pt: 324.0 }, style: hero, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-        draw_dial(s, now_ns, mut v)
-        if s.model.active {
-            v.row("awake_strip", ui.Box { h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                draw_hold_pill(mut v, "system_pill", "System + Wi-Fi awake", true)
-                draw_hold_pill(mut v, "screen_pill", if s.model.display { "Screen stays on" } else { "Screen may sleep" }, s.model.display)
+    let cap_st = v.style(ui.Style {
+        font: ui.Font.aligned(10.0, ui.FACE_BOLD, ui.TextAlign.Center)
+        color: .Some(ink)
+    })
+    v.col("hero", ui.Box { h: .Fixed { pt: 324.0 }, style: hero, align: .Center }) { mut v =>
+        v.col("timer", ui.Box { w: .Fill, h: .Fixed { pt: 90.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.text_box("time", label, .Fill, .Hug, time_st)
+            if caption.len() > 0u64 {
+                v.text_box("caption", caption, .Fill, .Hug, cap_st)
             }
-        } else if s.model.tone is .Warn {
-            v.row("warn_strip", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
-                draw_warning_pill(mut v, status_line(s.model))
+        }
+        v.stack("valley", ui.Box { w: .Fill, h: .Fixed { pt: 204.0 } }) { mut v =>
+            v.canvas("hills", ui.Size { w: 480.0, h: 204.0 }, |mut c, _| landscape(mut c, pose.daylight, sky))
+            v.canvas("scene", ui.Size { w: 480.0, h: 204.0 }, |mut c, _| paint_chimarrao(mut c, pose))
+        }
+        let base = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ui.Color.from_rgb(0x142C3Bu32, 1.0), forest(), pose.daylight)) })
+        v.col("base", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style: base, align: .Center }) { mut v =>
+            if s.model.active {
+                v.row("awake_strip", ui.Box { h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                    draw_hold_pill(mut v, "system_pill", "System + Wi-Fi awake", true)
+                    draw_hold_pill(mut v, "screen_pill", if s.model.display { "Screen stays on" } else { "Screen may sleep" }, s.model.display)
+                }
+            } else if s.model.tone is .Warn {
+                v.row("warn_strip", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                    draw_warning_pill(mut v, status_line(s.model))
+                }
             }
         }
     }
@@ -806,9 +805,9 @@ priv fn draw_hero(s: AppState, now_ns: u64, mut v: ui.View<Msg>) {
 priv fn draw_mode_tab(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move action: Msg) {
     let tab = if selected {
         v.style(ui.Style {
-            bg: .Some(c_amber())
-            hover_bg: .Some(c_amber_hi())
-            pressed_bg: .Some(c_amber_lo())
+            bg: .Some(forest())
+            hover_bg: .Some(c_line())
+            pressed_bg: .Some(c_ink())
             radius: 9.0
         })
     } else {
@@ -826,7 +825,7 @@ priv fn draw_mode_tab(mut v: ui.View<Msg>, key: str, label: str, selected: bool,
             ui.Font.aligned(12.5, ui.FACE_MEDIUM, ui.TextAlign.Center)
         }
         text_align: .Some(ui.TextAlign.Center)
-        color: .Some(if selected { c_ink() } else { c_cream_dim() })
+        color: .Some(if selected { paper() } else { forest() })
     })
     v.row(key, ui.Box { w: .Fill, h: .Fill, style: tab, align: .Center, justify: .Center }) { mut v =>
         v.on_click(action)
@@ -861,12 +860,12 @@ priv fn draw_quick_input(m: Model, mut v: ui.View<Msg>) {
             let action: Msg = if is_open { Msg.Open } else { Msg.Preset(i) }
             let chip = if selected {
                 v.style(ui.Style {
-                    bg: .Some(c_amber())
-                    hover_bg: .Some(c_amber_hi())
-                    pressed_bg: .Some(c_amber_lo())
+                    bg: .Some(forest())
+                    hover_bg: .Some(c_line())
+                    pressed_bg: .Some(c_ink())
                     radius: 12.0
                     border_w: 1.0
-                    border: .Some(c_amber())
+                    border: .Some(forest())
                     shadow_blur: 12.0
                     shadow_dy: 4.0
                     shadow_alpha: 0.22
@@ -888,7 +887,7 @@ priv fn draw_quick_input(m: Model, mut v: ui.View<Msg>) {
                     ui.Font.aligned(14.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
                 }
                 text_align: .Some(ui.TextAlign.Center)
-                color: .Some(if selected { c_ink() } else { c_cream() })
+                color: .Some(if selected { paper() } else { forest() })
             })
             v.row("q${i}", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, style: chip, align: .Center, justify: .Center }) { mut v =>
                 v.on_click(action)
@@ -927,22 +926,22 @@ priv fn input_field_style(mut v: ui.View<Msg>) -> ui.StyleId {
         pad: ui.Insets.xy(4.0, 0.0)
         font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
         text_align: .Some(ui.TextAlign.Center)
-        color: .Some(c_amber_hi())
-        caret_ink: .Some(c_amber())
+        color: .Some(c_line())
+        caret_ink: .Some(forest())
     })
 }
 
 priv fn input_unit_style(mut v: ui.View<Msg>, strong: bool) -> ui.StyleId {
     v.style(ui.Style {
         font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
-        color: .Some(if strong { c_cream() } else { c_muted() })
+        color: .Some(if strong { forest() } else { c_muted() })
     })
 }
 
 priv fn draw_nudge_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x14382Au32, 1.0))
-        hover_bg: .Some(ui.Color.from_rgb(0x1D4B39u32, 1.0))
+        bg: .Some(ui.Color.from_rgb(0xE2E6CFu32, 1.0))
+        hover_bg: .Some(ui.Color.from_rgb(0xCFDABCu32, 1.0))
         pressed_bg: .Some(c_surface_lo())
         radius: 10.0
         border_w: 1.0
@@ -954,7 +953,7 @@ priv fn nudge_glyph_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         font: ui.Font.aligned(18.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
         text_align: .Some(ui.TextAlign.Center)
-        color: .Some(c_cream())
+        color: .Some(forest())
     })
 }
 
@@ -995,7 +994,7 @@ priv fn draw_until_input(s: AppState, mut v: ui.View<Msg>) {
     let unit = input_unit_style(mut v, false)
     let colon = v.style(ui.Style {
         font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
-        color: .Some(c_cream_dim())
+        color: .Some(forest())
     })
     let hour_spec = ui.FieldSpec {
         w: .Fixed { pt: 46.0 }
@@ -1034,7 +1033,7 @@ priv fn draw_until_input(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_controls(s: AppState, mut v: ui.View<Msg>) {
-    let label = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_BOLD), color: .Some(c_amber()) })
+    let label = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_BOLD), color: .Some(forest()) })
     let hint = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
     v.col("controls", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
         v.row("controls_head", ui.Box { h: .Fixed { pt: 14.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -1070,19 +1069,19 @@ priv fn draw_display_toggle(m: Model, mut v: ui.View<Msg>) {
         corners: .Circle
         bg: .Some(if m.display { ui.Color.from_rgb(0x3A3412u32, 0.90) } else { ui.Color.from_rgb(0x0A1D16u32, 0.95) })
         border_w: 1.0
-        border: .Some(if m.display { ui.Color.with_alpha(c_amber(), 0.42) } else { c_line_soft() })
+        border: .Some(if m.display { ui.Color.with_alpha(forest(), 0.42) } else { c_line_soft() })
     })
-    let title = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_cream()) })
+    let title = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(forest()) })
     let track = v.style(ui.Style {
         corners: .Capsule
-        bg: .Some(if m.display { c_amber() } else { ui.Color.from_rgb(0x1C4233u32, 1.0) })
+        bg: .Some(if m.display { forest() } else { ui.Color.from_rgb(0xB6BBAEu32, 1.0) })
         border_w: 1.0
-        border: .Some(if m.display { ui.Color.with_alpha(c_amber_hi(), 0.7) } else { c_line() })
+        border: .Some(if m.display { ui.Color.with_alpha(c_line(), 0.7) } else { c_line() })
         pad: ui.Insets.all(4.0)
     })
     let knob = v.style(ui.Style {
         corners: .Circle
-        bg: .Some(if m.display { c_ink() } else { c_cream_dim() })
+        bg: .Some(paper())
         animate: true
     })
 
@@ -1112,18 +1111,18 @@ priv fn draw_cta(m: Model, mut v: ui.View<Msg>) {
     let active = m.active
     let label = if active { "Stop" } else { "Start" }
     let st = v.style(ui.Style {
-        bg: .Some(if active { c_cream() } else { c_amber() })
-        hover_bg: .Some(if active { c_cream_hi() } else { c_amber_hi() })
-        pressed_bg: .Some(if active { c_cream_dim() } else { c_amber_lo() })
+        bg: .Some(if active { ui.Color.from_rgb(0x9E432Bu32, 1.0) } else { forest() })
+        hover_bg: .Some(if active { ui.Color.from_rgb(0xB45133u32, 1.0) } else { c_line() })
+        pressed_bg: .Some(if active { forest() } else { c_ink() })
         radius: 16.0
         shadow_blur: 22.0
         shadow_dy: 8.0
-        shadow_alpha: if active { 0.20 } else { 0.30 }
+        shadow_alpha: 0.08
     })
     let label_st = v.style(ui.Style {
         font: ui.Font.aligned(15.5, ui.FACE_BOLD, ui.TextAlign.Center)
         text_align: .Some(ui.TextAlign.Center)
-        color: .Some(c_ink())
+        color: .Some(paper())
     })
     v.row("cta", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Toggle)
@@ -1135,7 +1134,7 @@ priv fn draw_cta(m: Model, mut v: ui.View<Msg>) {
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let now_ns = std.perf.now_ns()
     let root = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: c_bg(), to: c_bg_deep(), vertical: true })
+        bg: .Some(paper())
         pad: ui.Insets.all(20.0)
     })
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root }) { mut v =>
@@ -1176,13 +1175,8 @@ test "resting Quick window fits and paints all four canvases without overflow" {
     assert_window_fits(AppState {})
 }
 
-test "dial time font steps down so long 24-hour countdowns stay inside the disc" {
-    assert time_font_pt("30:00") == 40.0
-    assert time_font_pt("∞") == 40.0
-    assert time_font_pt("21:30") == 40.0
-    assert time_font_pt("1:00:00") == 33.0
-    assert time_font_pt("24:00:00") == 29.0
-    assert time_font_pt("23:59:59") == 29.0
+test "long countdowns use smaller type in the landscape header" {
+    assert time_font_pt("30:00") > time_font_pt("24:00:00")
 }
 
 test "digit filtering keeps at most two ASCII digits" {
@@ -1333,15 +1327,19 @@ test "chimarrao pose is dry at rest, pours on activation and drains on deactivat
     assert anim_running(s, t0) && anim_running(s, t0 + 1_000_000_000u64) && !anim_running(s, t0 + POUR_NS)
     let start = scene_pose(s, t0)
     assert start.water == 0.0 && start.thermos == 0.0 && start.stream == 0.0
-    let sliding = scene_pose(s, t0 + 250_000_000u64)
+    let dawn = scene_pose(s, t0 + 700_000_000u64)
+    assert dawn.daylight > 0.0 && dawn.daylight < 1.0 && dawn.yerba == 0.0
+    let filling = scene_pose(s, t0 + 1_550_000_000u64)
+    assert filling.packet == 1.0 && filling.yerba > 0.0 && filling.yerba < 1.0 && filling.water == 0.0
+    let sliding = scene_pose(s, t0 + PREP_NS + 250_000_000u64)
     assert sliding.thermos > 0.3 && sliding.gourd_shift > 0.3 && sliding.water == 0.0 && sliding.stream == 0.0
-    let pouring = scene_pose(s, t0 + 1_000_000_000u64)
+    let pouring = scene_pose(s, t0 + PREP_NS + 1_000_000_000u64)
     assert pouring.thermos == 1.0 && pouring.tilt > 0.95 && pouring.stream > 0.95
     assert pouring.water > 0.3 && pouring.water < 0.6
     let done = scene_pose(s, t0 + POUR_NS)
     assert done.water == 1.0 && done.thermos == 1.0 && done.gourd_shift == 1.0 && done.tilt == 0.0 && done.stream == 0.0
     // Stop in the middle of the pour: water starts from what is visible and drains to dry.
-    let stop_at: u64 = t0 + 1_000_000_000u64
+    let stop_at: u64 = t0 + PREP_NS + 1_000_000_000u64
     let visible = water_level(s, stop_at)
     let _ = toggle_session(mut s.model, Moment { mono_ns: stop_at })
     start_water_anim(mut s, stop_at, false, visible)
@@ -1354,12 +1352,38 @@ test "chimarrao pose is dry at rest, pours on activation and drains on deactivat
     assert dry.water == 0.0 && dry.thermos == 0.0 && dry.gourd_shift == 0.0
 }
 
+test "stopping at dawn fades the sky without summoning a thermos" {
+    let s = AppState {}
+    let t = 900_000_001u64
+    start_water_anim(mut s, 1u64, true, 0.0)
+    let sunrise = scene_pose(s, t)
+    start_water_anim(mut s, t, false, 0.0)
+    let sunset = scene_pose(s, t)
+    assert sunset.daylight == sunrise.daylight && sunset.thermos == 0.0
+    assert scene_pose(s, t + DRAIN_NS).daylight == 0.0
+}
+
+test "packet and thermos stay inside the landscape throughout preparation" {
+    let s = AppState {}
+    start_water_anim(mut s, 1u64, true, 0.0)
+    for i in 0..421u64 {
+        let pose = scene_pose(s, 1u64 + i * 10_000_000u64)
+        let packet = thermos_pt(25.0 + 43.0 * pose.packet, 13.0, 0.56 * pose.packet, -39.0, 0.0)
+        assert packet.x > 23.0 && packet.y > 23.0
+        let px = 133.0 - 14.0 * pose.tilt + (1.0 - pose.thermos) * 40.0
+        let py = 57.0 - 27.0 * pose.tilt
+        let cap = thermos_pt(px, py, -0.8 * pose.tilt, 4.0, -39.0)
+        let base = thermos_pt(px, py, -0.8 * pose.tilt, 0.0, 18.0)
+        assert cap.y > 6.0 && base.x + 18.0 < 480.0 && base.y + 18.0 < 204.0
+    }
+}
+
 test "mid-pour animation frame stays within the canvas triangle and stroke budgets" {
     let s = AppState {}
     let _ = toggle_session(mut s.model, Moment { mono_ns: 1u64 })
     attach_hold(mut s.model, .Windows, 0u32)
     let now = std.perf.now_ns()
-    s.pour_start_ns = now - 1_000_000_000u64
+    s.pour_start_ns = now - PREP_NS - 1_000_000_000u64
     s.pour_from_water = 0.0
     s.pour_to_active = true
     let pose = scene_pose(s, now)
