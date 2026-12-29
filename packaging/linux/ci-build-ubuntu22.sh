@@ -12,7 +12,8 @@
 # (SHA-256 verified). All tool downloads are pinned; bump the versions and checksums together.
 set -euo pipefail
 
-: "${VERSION:?set VERSION to the Mateinate version, e.g. 0.1.0}"
+APP_VERSION="${VERSION:?set VERSION to the Mateinate version, e.g. 0.1.0}"
+# Note: /etc/os-release below sets VERSION to the distro version, so keep APP_VERSION separately.
 export DEBIAN_FRONTEND=noninteractive
 
 BLOOD_VERSION="0.0.26"
@@ -122,5 +123,5 @@ say "blood test"
 blood test
 say "blood lint"
 blood lint
-say "Packaging Linux x64 artifacts (version ${VERSION})"
-bash packaging/linux/package.sh "${VERSION}"
+say "Packaging Linux x64 artifacts (Mateinate version ${APP_VERSION})"
+bash packaging/linux/package.sh "${APP_VERSION}"
