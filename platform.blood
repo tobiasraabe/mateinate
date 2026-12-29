@@ -269,7 +269,10 @@ test "tray helpers are inert when no tray window is attached" {
 test "the single-instance lock can be claimed and released" {
     provide { DesktopTray } {
         // Never signal or contend with the user’s running app during tests.
-        if std.os.target() is .Windows | .MacOs { assert DesktopTray.single_instance_claim(1u32) == 1u32 }
+        let claimed = if std.os.target() is .Windows | .MacOs {
+            DesktopTray.single_instance_claim(1u32) == 1u32
+        } else { tray_claim_single_instance() }
+        assert claimed
         tray_destroy()
     }
 }
