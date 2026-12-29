@@ -10,6 +10,11 @@ const HIDDEN_CLOCK_NS: u64 = 90_000_000u64
 /// Windows power symbol and the Windows tray helper (both pruned on other targets).
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, WinTray } {
+        // On Windows, a second launch must not create a second tray icon or window. The existing
+        // instance is asked to come forward (and this process exits quietly before opening any
+        // window). Other targets keep the ordinary behavior.
+        if !tray_claim_single_instance() { return 0u8 }
+
         // On Windows the window is created hidden so no window or taskbar button flashes before
         // the tray icon takes over; tray_attach shows it again if the icon cannot be installed.
         // Other targets keep the ordinary visible-window behavior.
@@ -21,7 +26,10 @@ pub fn main() -> u8 {
             ui.tokens.Theme.Dark,
             ui.SurfaceMode.Standard { start_hidden: start_hidden },
         )
-        if !sh.is_open() { return 2u8 }
+        if !sh.is_open() {
+            tray_destroy()
+            return 2u8
+        }
         defer sh.close()
 
         let host = sh.host_handle()

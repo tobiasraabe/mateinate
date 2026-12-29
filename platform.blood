@@ -16,10 +16,22 @@ pub extern service WinPower {
 /// targets keep the ordinary visible-window behavior.
 @target(os = "windows")
 pub extern service WinTray {
+    fn single_instance_claim() -> u32 = "mateinate_single_instance_claim";
     fn attach_host(host: u64) -> u32 = "mateinate_tray_attach_host";
     fn hide_host(host: u64) -> u32 = "mateinate_tray_hide_host";
     fn window_hidden() -> u32 = "mateinate_tray_window_hidden";
     fn destroy() -> u32 = "mateinate_tray_destroy";
+}
+
+/// Claims the per-session single-instance lock on Windows. Returns false when another instance is
+/// already running; that instance is asked to show and foreground its window and this process
+/// should exit quietly. Always true on other targets (no Windows tray/background behavior there).
+pub fn tray_claim_single_instance() -> bool needs { WinTray } {
+    if std.os.target() is .Windows {
+        WinTray.single_instance_claim() != 0u32
+    } else {
+        true
+    }
 }
 
 /// Starts in the Windows notification area (hidden window + tray icon). Returns false on other
@@ -258,6 +270,13 @@ test "tray helpers are inert when no tray window is attached" {
         }
     } else {
         assert !(std.os.target() is .Windows)
+    }
+}
+
+test "the single-instance lock can be claimed and released" {
+    provide { WinTray } {
+        assert tray_claim_single_instance()
+        tray_destroy()
     }
 }
 

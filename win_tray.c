@@ -30,6 +30,11 @@ extern uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible);
 #define MATEINATE_CMD_OPEN 1u
 #define MATEINATE_CMD_EXIT 2u
 #define UI_WAKE_MESSAGE (WM_APP + 1u)
+// Private window messages shared with the installer (packaging/windows/mateinate.iss) and with a
+// second launch. Both are posted cross-process with no pointer payloads, so raw WM_APP ids are safe.
+#define MATEINATE_MSG_SHOW (WM_APP + 0x51u)
+#define MATEINATE_MSG_QUIT_FOR_UPDATE (WM_APP + 0x52u)
+#define MATEINATE_SINGLE_INSTANCE_MUTEX L"Local\\Mateinate.SingleInstance.v1"
 
 // Notification-area callback codes. Version 4 delivers NIN_SELECT/NIN_KEYSELECT/WM_CONTEXTMENU;
 // without NIM_SETVERSION the low word carries the classic mouse message instead. Handle both.
@@ -42,6 +47,7 @@ extern uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible);
 
 static HWND g_hwnd = NULL;
 static uint64_t g_host = 0u;
+static HANDLE g_instance_mutex = NULL;
 static WNDPROC g_orig_wndproc = NULL;
 static HICON g_icon = NULL;
 static BOOL g_icon_owned = FALSE;
@@ -91,12 +97,82 @@ static void tray_remove_icon(void) {
     }
 }
 
+// Brings the window to the foreground from inside its own UI thread. Attaching to the foreground
+// thread's input queue lets a tray/background app take focus when the user explicitly asked for
+// it (tray click, menu Open, or launching Mateinate again).
+static void tray_force_foreground(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (IsIconic(hwnd)) (void)ShowWindow(hwnd, SW_RESTORE);
+    HWND fg = GetForegroundWindow();
+    DWORD fg_thread = fg ? GetWindowThreadProcessId(fg, NULL) : 0u;
+    DWORD cur_thread = GetCurrentThreadId();
+    BOOL attached = (fg_thread != 0u && fg_thread != cur_thread)
+        ? AttachThreadInput(cur_thread, fg_thread, TRUE)
+        : FALSE;
+    (void)BringWindowToTop(hwnd);
+    (void)SetForegroundWindow(hwnd);
+    if (attached) (void)AttachThreadInput(cur_thread, fg_thread, FALSE);
+}
+
 static void tray_show_window(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
     tray_set_visible(g_host, hwnd, TRUE);
+    tray_force_foreground(hwnd);
     // Wake the UI shell's message wait and ask it to paint the current scene promptly.
     (void)PostMessageW(hwnd, UI_WAKE_MESSAGE, 0u, 0u);
     (void)InvalidateRect(hwnd, NULL, FALSE);
+}
+
+// Asks the existing instance to surface its window and waits for it to become visible and
+// foreground. Returns 1 when it did, 0 when the window is still hidden/unresponsive or disappeared.
+static int tray_request_show(HWND existing) {
+    if (!existing || !IsWindow(existing)) return 0;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        if (!IsWindow(existing)) return 0;
+        // Repost until the existing window is visible in the foreground. Repeating covers the
+        // short startup window where the window exists but the tray subclass is not installed yet.
+        (void)PostMessageW(existing, MATEINATE_MSG_SHOW, 0u, 0u);
+        Sleep(25);
+        if (IsWindowVisible(existing) && GetForegroundWindow() == existing) return 1;
+    }
+    // Fail-open/tray-unavailable fallback: the window is already visible but does not run our
+    // tray subclass, so it ignores the private message. Activate it directly.
+    if (IsWindow(existing) && IsWindowVisible(existing)) {
+        if (IsIconic(existing)) (void)ShowWindow(existing, SW_RESTORE);
+        (void)SetForegroundWindow(existing);
+        return 1;
+    }
+    return 0;
+}
+
+/// Claims the per-session single-instance lock. Returns 1 when this process is the first instance
+/// (or if the lock cannot be created, in which case the app runs normally). Returns 0 when another
+/// instance is already running; that instance is asked to show and foreground its window (or the
+/// already-visible window is activated). Must be called on the UI thread before opening the window.
+uint64_t mateinate_single_instance_claim(void) {
+    if (g_instance_mutex) return 1u;
+    for (int round = 0; round < 8; round++) {
+        HANDLE mutex = CreateMutexW(NULL, TRUE, MATEINATE_SINGLE_INSTANCE_MUTEX);
+        if (!mutex) return 1u;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) {
+            g_instance_mutex = mutex;
+            return 1u;
+        }
+        CloseHandle(mutex);
+        HWND existing = FindWindowW(L"BloodUiWindowClass", L"Mateinate");
+        if (existing && IsWindow(existing)) {
+            if (tray_request_show(existing)) return 0u;
+            // Still alive but unresponsive: leave it alone and let this second launch exit rather
+            // than start a second tray icon.
+            if (IsWindow(existing)) return 0u;
+            // The window vanished while we asked (the first instance is exiting); retry the mutex.
+        }
+        // Either the first instance is still creating its hidden window, or it has just exited and
+        // released the lock. Sleep briefly, then re-check the lock so a launch during shutdown can
+        // become the new first instance instead of exiting into an empty desktop.
+        Sleep(50);
+    }
+    return 0u;
 }
 
 static void tray_quit(HWND hwnd) {
@@ -140,6 +216,16 @@ static void tray_show_menu(HWND hwnd) {
 }
 
 static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // A second launch found this instance and asked it to come forward.
+    if (msg == MATEINATE_MSG_SHOW) {
+        if (!g_quitting) tray_show_window(hwnd);
+        return 0;
+    }
+    // The installer (upgrade/uninstall) asked the app to quit cleanly so it can replace files.
+    if (msg == MATEINATE_MSG_QUIT_FOR_UPDATE) {
+        if (!g_quitting) tray_quit(hwnd);
+        return 0;
+    }
     // Explorer restarted or the taskbar was recreated: put our icon back.
     if (g_taskbar_created_message != 0u && msg == g_taskbar_created_message) {
         if (!g_quitting) (void)tray_add_icon();
@@ -278,10 +364,14 @@ uint64_t mateinate_tray_window_hidden(void) {
     return IsWindowVisible(g_hwnd) ? 0u : 1u;
 }
 
-/// Removes the tray icon, restores the original window procedure if the window still exists, and
-/// releases the loaded icon. Safe to call when nothing was attached.
+/// Removes the tray icon, restores the original window procedure if the window still exists,
+/// releases the loaded icon and the single-instance lock. Safe to call when nothing was attached.
 uint64_t mateinate_tray_destroy(void) {
     tray_remove_icon();
     tray_release_globals();
+    if (g_instance_mutex) {
+        (void)CloseHandle(g_instance_mutex);
+        g_instance_mutex = NULL;
+    }
     return 1u;
 }
