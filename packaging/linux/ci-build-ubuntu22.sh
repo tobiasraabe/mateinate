@@ -35,7 +35,7 @@ say "Build environment"
 . /etc/os-release
 echo "PRETTY_NAME=$PRETTY_NAME"
 uname -sm
-ldd --version | head -n 1
+ldd --version | sed -n '1p'
 
 # ---------------------------------------------------------------------------- toolchain
 say "Installing base tools (the ubuntu:22.04 image has no curl yet)"
@@ -62,8 +62,8 @@ fi
 if command -v "lld-${LLVM_MAJOR}" >/dev/null 2>&1; then
     ln -sf "$(command -v "lld-${LLVM_MAJOR}")" /usr/local/bin/lld
 fi
-clang --version | head -n 1
-ld.lld --version | head -n 1
+clang --version | sed -n '1p'
+ld.lld --version | sed -n '1p'
 
 # ---------------------------------------------------------------------------- wgpu-native
 say "Installing wgpu-native ${WGPU_NATIVE_VERSION} to /opt/wgpu-native"

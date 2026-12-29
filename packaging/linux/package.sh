@@ -30,7 +30,7 @@ die() { echo "package.sh: error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
 if [ -z "$VERSION" ]; then
-    VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/package.blood" | head -n 1)"
+    VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/package.blood" | sed -n '1p')"
 fi
 printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "invalid version '$VERSION' (expected X.Y.Z)"
 
@@ -224,7 +224,7 @@ overrides:
 EOF
     rm -f "$OUT_DIR"/mateinate_*.deb "$DEB"
     (cd "$OUT_DIR" && "$NFPM" pkg --config "$NFPM_CONFIG" --packager deb --target "$OUT_DIR")
-    BUILT_DEB="$(find "$OUT_DIR" -maxdepth 1 -name 'mateinate_*.deb' | head -n 1)"
+    BUILT_DEB="$(find "$OUT_DIR" -maxdepth 1 -name 'mateinate_*.deb' | sed -n '1p')"
     [ -n "$BUILT_DEB" ] || die "nfpm did not produce a .deb"
     cp "$BUILT_DEB" "$DEB"
 

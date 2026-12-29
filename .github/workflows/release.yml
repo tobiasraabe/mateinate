@@ -45,12 +45,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | head -n 1)"
+          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | sed -n '1p')"
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::package.blood version '$version' is not X.Y.Z"
             exit 1
           fi
-          toolchain="$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | head -n 1)"
+          toolchain="$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | sed -n '1p')"
           if [ "$toolchain" != "$BLOOD_VERSION" ]; then
             echo "::error::package.blood toolchain pin '$toolchain' does not match BLOOD_VERSION '$BLOOD_VERSION'"
             exit 1
@@ -180,7 +180,7 @@ jobs:
           uname -sm
           sw_vers
           blood --version
-          clang --version | head -n 1
+          clang --version | sed -n '1p'
           xcode-select -p
 
       - name: blood check and test

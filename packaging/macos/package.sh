@@ -25,7 +25,7 @@ die() { echo "package.sh: error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
 if [ -z "$VERSION" ]; then
-    VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/package.blood" | head -n 1)"
+    VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/package.blood" | sed -n '1p')"
 fi
 printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "invalid version '$VERSION' (expected X.Y.Z)"
 [ "$(uname -s)" = "Darwin" ] || die "must run on macOS"
@@ -46,7 +46,7 @@ RESOURCES="$CONTENTS/Resources"
 mkdir -p "$MACOS_DIR" "$RESOURCES"
 
 # ---------------------------------------------------------------------------- binary
-say "Building macOS arm64 binary with $(blood --version | head -n 1)"
+say "Building macOS arm64 binary with $(blood --version | sed -n '1p')"
 (cd "$REPO_ROOT" && blood build -o "$MACOS_DIR/mateinate")
 chmod 0755 "$MACOS_DIR/mateinate"
 file "$MACOS_DIR/mateinate"
