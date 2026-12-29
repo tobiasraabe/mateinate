@@ -46,6 +46,7 @@ pub fn upload_layer(mut window: ui.Window, w: u64, h: u64, packed: str) -> ui.Im
 /// Some desktop hosts ignore Style.rotation on images. Cache the two small
 /// props at discrete angles once, keeping the spout local to its texture.
 /// Only the orientation is indexed. Position, opacity and flow are continuous.
+@derive(Copy)
 pub struct Frame {
     image: ui.ImageId
     left: f32
