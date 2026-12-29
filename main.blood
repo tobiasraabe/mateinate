@@ -41,6 +41,7 @@ pub fn main() -> u8 {
         let w = ui.Scene.open<Msg>(256u64, WIN_W, WIN_H)
         let state = AppState { art: load_serra(mut sh) }
         restore_settings(mut state.model, Preferences.load())
+        sync_drafts(mut state)
         let saved = settings(state.model)
         if sh.font(ui.FACE_USER, "Georgia", ui.FACE_REGULAR) || sh.font(ui.FACE_USER, "serif", ui.FACE_REGULAR) {
             state.timer_face = ui.FACE_USER
