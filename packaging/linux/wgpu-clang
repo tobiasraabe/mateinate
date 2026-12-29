@@ -1,0 +1,28 @@
+#!/bin/sh
+# BLOOD_CC wrapper for building pkg/ui against wgpu-native v29. Set WGPU_NATIVE_PREFIX to the
+# prefix that contains include/webgpu/ and lib/libwgpu_native.so (packaging/linux/ci-build-ubuntu22.sh
+# installs it under /usr/local because Blood's native link only permits -I/-L inside the package
+# root, /usr/lib, /usr/local/lib or /opt/homebrew/lib).
+#
+# The embedded RUNPATH '$ORIGIN/../lib' matches every packaged layout:
+#   tar.gz / deb: <prefix>/bin/mateinate + <prefix>/lib/libwgpu_native.so
+#   AppImage:     usr/bin/mateinate      + usr/lib/libwgpu_native.so
+# so the binary finds the bundled libwgpu_native.so without /usr/local/lib. The launcher scripts
+# also prepend <prefix>/lib to LD_LIBRARY_PATH as a belt-and-suspenders fallback.
+#
+# Keep passing -I/-L/-Wl,-rpath through on every invocation (including -### linker probes) so
+# Blood's direct ld.lld probe sees the same flags; see pkg/ui/README.md in anomalyco/blood.
+set -eu
+
+prefix="${WGPU_NATIVE_PREFIX:-/usr/local}"
+if [ ! -f "$prefix/include/webgpu/webgpu.h" ] || [ ! -f "$prefix/include/webgpu/wgpu.h" ]; then
+    echo "wgpu-clang: missing $prefix/include/webgpu/{webgpu,wgpu}.h (set WGPU_NATIVE_PREFIX)" >&2
+    exit 1
+fi
+
+exec clang \
+    -DUI_LINUX_HAS_WGPU=1 \
+    -I"$prefix/include" \
+    -L"$prefix/lib" \
+    '-Wl,-rpath,$ORIGIN/../lib' \
+    "$@"

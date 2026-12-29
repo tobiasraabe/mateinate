@@ -14,6 +14,8 @@ Mateinate keeps your computer awake while a coding agent works on your project, 
 
 ## Getting started
 
+Check [GitHub Releases](https://github.com/tobiasraabe/mateinate/releases) for prebuilt downloads. See the [installation guide](docs/installation.md) for platform requirements, updates and uninstall instructions.
+
 To run Mateinate from source, install [Blood](https://github.com/anomalyco/blood) and the [tools for your platform](docs/development.md#building-from-source). Then run these commands from the repository folder.
 
 ```sh
@@ -41,7 +43,7 @@ On Windows, closing the window or pressing `Esc` hides Mateinate in the tray and
 
 ## Development
 
-See the [development guide](docs/development.md) for build instructions, tests, platform details and artwork generation.
+See the [development guide](docs/development.md) for build instructions, tests, platform details and artwork generation. Maintainers can follow the [release checklist](docs/RELEASING.md).
 
 ## License
 
