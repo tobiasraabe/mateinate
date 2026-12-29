@@ -158,9 +158,11 @@ jobs:
 
   # ---------------------------------------------------------------------------- macOS arm64
   build-macos:
-    name: macOS arm64 (macos-15)
+    name: macOS arm64 (macos-26)
     needs: [meta]
-    runs-on: macos-15
+    runs-on: macos-26
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     timeout-minutes: 45
     steps:
       - name: Checkout
