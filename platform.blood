@@ -20,6 +20,7 @@ pub extern service WinTray {
     fn attach_host(host: u64) -> u32 = "mateinate_tray_attach_host";
     fn hide_host(host: u64) -> u32 = "mateinate_tray_hide_host";
     fn window_hidden() -> u32 = "mateinate_tray_window_hidden";
+    fn poll(flags: u64, seconds: u64) -> u64 = "mateinate_tray_poll";
     fn destroy() -> u32 = "mateinate_tray_destroy";
 }
 

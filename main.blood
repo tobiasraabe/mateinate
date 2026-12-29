@@ -75,6 +75,13 @@ pub fn main() -> u8 {
         let hidden = tray_window_hidden()
         let last_active = false
         loop {
+            let action = tray_command(state.model, std.perf.now_ns())
+            if action == 2u64 { break }
+            if action != 0u64 {
+                ui.dispatch_with(mut w, mut state, .Tray(action), draw,
+                    |mut s, move msg, move cmds| on_msg(mut s, move msg, move cmds, tray_active, host))
+                w.invalidate()
+            }
             let now_hidden = tray_window_hidden()
             if now_hidden != hidden {
                 hidden = now_hidden
@@ -163,6 +170,7 @@ fn on_msg(
             let water_before = water_level(s, now_before)
             let was_active = s.model.active
             let cmd: WakeCmd = match other {
+                .Tray(code) => tray_action(mut s.model, code, moment),
                 .Toggle => {
                     sync_drafts(mut s)
                     toggle_session(mut s.model, moment)
@@ -237,4 +245,39 @@ test "background deadline releases once without scene frames or input" {
         assert !s.model.active && s.model.hold is .Rest && s.model.served == 1u64
         assert background_wait(s.model, 20000000u64) == 1000u64
     }
+}
+
+fn tray_command(m: Model, now: u64) -> u64 needs { WinTray } {
+    if std.os.target() is .Windows {
+        let active = if m.active { 1u64 } else { 0u64 }
+        let display = if m.display { 2u64 } else { 0u64 }
+        let forever = if is_open_ended(m) { 4u64 } else { 0u64 }
+        let seconds = if m.active && !is_open_ended(m) { remaining_secs(m, now) } else { 0u64 }
+        WinTray.poll(active + display + forever, seconds)
+    } else { 0u64 }
+}
+
+fn tray_action(mut m: Model, code: u64, moment: Moment) -> WakeCmd {
+    if code == 3u64 && m.active { return toggle_session(mut m, moment) }
+    if code == 4u64 { return toggle_display(mut m) }
+    if code < 10u64 || code > 14u64 { return .None }
+    if code == 14u64 {
+        let _ = select_open(mut m, moment)
+    } else {
+        let _ = select_preset(mut m, code - 10u64, moment)
+    }
+    if m.active { .None } else { toggle_session(mut m, moment) }
+}
+
+test "tray commands start, change duration, toggle display and stop idempotently" {
+    let m = Model {}
+    let now = Moment { mono_ns: 1u64 }
+    assert tray_action(mut m, 10u64, now) is .Acquire
+    assert m.active && m.preset == 0u64
+    assert tray_action(mut m, 14u64, now) is .None
+    assert is_open_ended(m)
+    assert tray_action(mut m, 4u64, now) is .Acquire
+    assert !m.display
+    assert tray_action(mut m, 3u64, now) is .Release
+    assert tray_action(mut m, 3u64, now) is .None
 }

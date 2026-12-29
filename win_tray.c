@@ -45,11 +45,40 @@ extern uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible);
 #define NIN_KEYSELECT (WM_USER + 1)
 #endif
 
+#include "tray.h"
+
 static HWND g_hwnd = NULL;
 static uint64_t g_host = 0u;
 static HANDLE g_instance_mutex = NULL;
 static WNDPROC g_orig_wndproc = NULL;
 static HICON g_icon = NULL;
+static HICON active_icon;
+
+// Overlay an opaque, outlined green dot on the existing alpha icon.
+static HICON with_badge(HICON icon) {
+    ICONINFO info;
+    if (!GetIconInfo(icon, &info)) return NULL;
+    BITMAP bm;
+    HICON result = NULL;
+    if (info.hbmColor && GetObjectW(info.hbmColor, sizeof bm, &bm) && bm.bmBitsPixel == 32) {
+        int w = bm.bmWidth, h = bm.bmHeight;
+        LONG size = bm.bmWidthBytes * h;
+        DWORD *pixels = HeapAlloc(GetProcessHeap(), 0, size);
+        if (pixels && GetBitmapBits(info.hbmColor, size, pixels) == size) {
+            int r = w / 4;
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int dx = x - (w-r-1), dy = y - r;
+                int d = dx*dx + dy*dy;
+                if (d <= r*r) pixels[y*w+x] = d <= (r-1)*(r-1) ? 0xff67ee88 : 0xff17372c;
+            }
+            if (SetBitmapBits(info.hbmColor, size, pixels)) result = CreateIconIndirect(&info);
+        }
+        if (pixels) HeapFree(GetProcessHeap(), 0, pixels);
+    }
+    DeleteObject(info.hbmColor);
+    DeleteObject(info.hbmMask);
+    return result;
+}
 static BOOL g_icon_owned = FALSE;
 static BOOL g_icon_added = FALSE;
 static BOOL g_quitting = FALSE;
@@ -70,6 +99,7 @@ static void tray_set_visible(uint64_t host, HWND hwnd, BOOL visible) {
 
 static int tray_add_icon(void) {
     if (!g_hwnd || !g_icon) return 0;
+    last_flags = UINT64_MAX;
     memset(&g_nid, 0, sizeof(g_nid));
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_hwnd;
@@ -183,12 +213,30 @@ static void tray_quit(HWND hwnd) {
     (void)PostMessageW(hwnd, WM_CLOSE, 0u, 0u);
 }
 
+uint64_t mateinate_tray_poll(uint64_t flags, uint64_t seconds) {
+    if (g_icon_added && update_status(flags, seconds)) {
+        if ((flags & 1) && !active_icon) active_icon = with_badge(g_icon);
+        g_nid.hIcon = (flags & 1) && active_icon ? active_icon : g_icon;
+        swprintf(g_nid.szTip, 128, L"Mateinate - %hs", status_text);
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    }
+    return take_command();
+}
+
 static void tray_show_menu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    AppendMenuA(menu, MF_GRAYED, 0, status_text);
+    HMENU choices = CreatePopupMenu();
+    if (choices) {
+        for (int i = 0; i < 5; i++) AppendMenuA(choices, MF_STRING, FIRST_DURATION+i, durations[i]);
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)choices, L"Keep awake for");
+    }
+    AppendMenuW(menu, last_flags & 1 ? MF_STRING : MF_GRAYED, STOP, L"Stop session");
+    AppendMenuW(menu, last_flags & 2 ? MF_CHECKED : MF_STRING, DISPLAY, L"Keep screen on");
     (void)AppendMenuW(menu, MF_STRING, MATEINATE_CMD_OPEN, L"Open Mateinate");
     (void)AppendMenuW(menu, MF_SEPARATOR, 0u, NULL);
-    (void)AppendMenuW(menu, MF_STRING, MATEINATE_CMD_EXIT, L"Exit");
+    (void)AppendMenuW(menu, MF_STRING, MATEINATE_CMD_EXIT, L"Quit Mateinate");
     (void)SetMenuDefaultItem(menu, MATEINATE_CMD_OPEN, FALSE);
     POINT pt;
     if (!GetCursorPos(&pt)) {
@@ -212,6 +260,8 @@ static void tray_show_menu(HWND hwnd) {
         tray_show_window(hwnd);
     } else if (cmd == MATEINATE_CMD_EXIT) {
         tray_quit(hwnd);
+    } else if (cmd) {
+        pending = cmd;
     }
 }
 
@@ -367,6 +417,7 @@ uint32_t mateinate_tray_window_hidden(void) {
 /// Removes the tray icon, restores the original window procedure if the window still exists,
 /// releases the loaded icon and the single-instance lock. Safe to call when nothing was attached.
 uint32_t mateinate_tray_destroy(void) {
+    if (active_icon) { DestroyIcon(active_icon); active_icon = NULL; }
     tray_remove_icon();
     tray_release_globals();
     if (g_instance_mutex) {

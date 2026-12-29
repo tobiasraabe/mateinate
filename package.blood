@@ -24,13 +24,13 @@ Package {
             "mateinate_tray_attach_host",
             "mateinate_tray_hide_host",
             "mateinate_tray_window_hidden",
-            "mateinate_tray_destroy",
+            "mateinate_tray_destroy", "mateinate_tray_poll",
         ]
         linux: Link { c_sources: ["preferences.c"] }
         macos: Link { c_sources: ["preferences.c"] }
         windows: Link {
             c_sources: ["win_tray.c", "preferences.c"]
-            libs: ["advapi32", "shell32", "user32"]
+            libs: ["gdi32", "advapi32", "shell32", "user32"]
             // GUI subsystem on Windows: double-clicking mateinate.exe opens only the window, no console.
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
