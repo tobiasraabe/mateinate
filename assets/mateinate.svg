@@ -1,36 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFDF76"/>
-      <stop offset="0.52" stop-color="#F6C744"/>
-      <stop offset="1" stop-color="#DDA82D"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.28" cy="0.18" r="0.7">
-      <stop offset="0" stop-color="#FFF2B8" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#FFF2B8" stop-opacity="0"/>
-    </radialGradient>
+    <clipPath id="tile"><rect width="128" height="128" rx="29"/></clipPath>
   </defs>
+  <g clip-path="url(#tile)">
+    <path fill="#14223e" d="M0 0h128v128H0z"/>
+    <circle cx="60" cy="68" r="52" fill="#ffc957"/>
+    <path fill="#ed9360" d="M0 54Q26 47 74 79L128 100V128H0Z"/>
+    <path fill="#81904b" d="M0 99Q82 52 128 58V128H0Z"/>
+    <path fill="#163e30" d="M0 68Q60 102 128 78V128H0Z"/>
+    <g transform="translate(6 3)">
+<ellipse cx="58" cy="116" rx="45" ry="5" fill="#211814" opacity=".23"/>
+<path fill="#522e22" d="M24 50Q35 63 22 77C7 103 34 118 56 118S105 104 90 77Q77 61 88 50Z"/>
+<path fill="#b4542f" d="M26 51Q37 64 24 78C8 105 53 125 73 107Q84 97 73 71L74 55Z"/>
+<path fill="#dc8141" d="M38 66Q16 99 42 104Q32 92 44 66"/>
+<path d="M21 81Q55 92 91 81M19 93Q54 105 93 93" fill="none" stroke="#ffce78" stroke-width="2"/>
+<path d="M23 88l7-3 5 6 8-4 6 6 8-5 7 5 7-6 7 4 6-7 6 3" fill="none" stroke="#ffce78" stroke-width="3"/>
+<ellipse cx="56" cy="50" rx="34" ry="12" fill="#ffdb92"/>
+<ellipse cx="56" cy="49" rx="29" ry="8" fill="#31401d"/>
+<path d="M63 51L89 17l16-9" stroke="#493228" stroke-width="9" fill="none" stroke-linecap="round"/>
+<path d="M63 51L89 17l16-9" stroke="#ffd681" stroke-width="5" fill="none" stroke-linecap="round"/>
+<path fill="#82912e" d="M28 49Q41 29 62 47L56 55Q36 55 28 49"/>
+<path stroke="#d3da63" stroke-width="3" d="M37 47l5-3m3 6 5-2m-5-6 4 1m5 7 3 2"/>
 
-  <!-- Warm mate-label tile -->
-  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#tile)"/>
-  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#glow)"/>
-  <rect x="40" y="40" width="432" height="432" rx="101" fill="none" stroke="#FFF0B0" stroke-opacity="0.42" stroke-width="8"/>
-
-  <!-- Mate gourd: round belly, narrower neck, cut rim and green mate heap -->
-  <circle cx="226" cy="318" r="124" fill="#0B1D16"/>
-  <circle cx="226" cy="196" r="68" fill="#0B1D16"/>
-  <circle cx="226" cy="196" r="48" fill="#F6C744"/>
-  <circle cx="226" cy="214" r="31" fill="#8FD07A"/>
-  <circle cx="208" cy="207" r="8" fill="#FFE07A"/>
-  <circle cx="245" cy="209" r="8" fill="#FFE07A"/>
-
-  <!-- A soft bottle-green reflection on the belly -->
-  <path d="M139 280 C151 252 173 233 199 225" stroke="#2F6E50" stroke-width="16" stroke-linecap="round" fill="none" opacity="0.7"/>
-
-  <!-- Terracotta dot accent -->
-  <circle cx="171" cy="358" r="22" fill="#E85C3A"/>
-
-  <!-- Bombilla -->
-  <line x1="237" y1="231" x2="385" y2="85" stroke="#0B1D16" stroke-width="30" stroke-linecap="round"/>
-  <circle cx="392" cy="78" r="23" fill="#E85C3A"/>
+    </g>
+  </g>
 </svg>

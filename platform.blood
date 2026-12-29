@@ -16,7 +16,7 @@ pub extern service WinPower {
 /// targets keep the ordinary visible-window behavior.
 @target(os = "windows")
 pub extern service WinTray {
-    fn single_instance_claim() -> u32 = "mateinate_single_instance_claim";
+    fn single_instance_claim(testing: u32) -> u32 = "mateinate_single_instance_claim";
     fn attach_host(host: u64) -> u32 = "mateinate_tray_attach_host";
     fn hide_host(host: u64) -> u32 = "mateinate_tray_hide_host";
     fn window_hidden() -> u32 = "mateinate_tray_window_hidden";
@@ -28,7 +28,7 @@ pub extern service WinTray {
 /// should exit quietly. Always true on other targets (no Windows tray/background behavior there).
 pub fn tray_claim_single_instance() -> bool needs { WinTray } {
     if std.os.target() is .Windows {
-        WinTray.single_instance_claim() != 0u32
+        WinTray.single_instance_claim(0u32) != 0u32
     } else {
         true
     }
@@ -275,7 +275,13 @@ test "tray helpers are inert when no tray window is attached" {
 
 test "the single-instance lock can be claimed and released" {
     provide { WinTray } {
-        assert tray_claim_single_instance()
+        // Never signal or contend with the user’s running app during tests.
+        let claimed = if std.os.target() is .Windows {
+            WinTray.single_instance_claim(1u32) == 1u32
+        } else {
+            tray_claim_single_instance()
+        }
+        assert claimed
         tray_destroy()
     }
 }

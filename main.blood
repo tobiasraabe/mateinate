@@ -39,12 +39,19 @@ pub fn main() -> u8 {
         defer tray_destroy()
 
         let w = ui.Scene.open<Msg>(256u64, WIN_W, WIN_H)
-        let state = AppState {}
+        let state = AppState { art: load_serra(mut sh) }
+        if sh.font(ui.FACE_USER, "Georgia", ui.FACE_REGULAR) || sh.font(ui.FACE_USER, "serif", ui.FACE_REGULAR) {
+            state.timer_face = ui.FACE_USER
+        }
+        let bold = ui.FACE_USER + 1u8
+        if sh.font(bold, "Georgia", ui.FACE_BOLD) || sh.font(bold, "serif", ui.FACE_BOLD) {
+            state.title_face = bold
+        }
         let ev_buf = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
         let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
         let text = ui.OutlineText {}
         // The standard `Window.run_with` loop keeps drawing and presenting whenever the scene is
-        // moving (steam, bubbles, dial sweep), even while the window sits hidden in the tray. This
+        // moving (steam and preparation), even while the window sits hidden in the tray. This
         // is the same poll -> route -> step -> present cycle, except a hidden window renders no
         // frames: it only feeds the scene clock so `Cmds.after` timers (countdown, expiry, hold
         // release) keep firing, and redraws from the current model as soon as it is shown again.
@@ -85,6 +92,7 @@ pub fn main() -> u8 {
                 }
             }
         }
+        if state.model.active { apply_wake_cmd(mut state.model, .Release) }
         0u8
     }
 }

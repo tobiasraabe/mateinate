@@ -149,10 +149,10 @@ static int tray_request_show(HWND existing) {
 /// (or if the lock cannot be created, in which case the app runs normally). Returns 0 when another
 /// instance is already running; that instance is asked to show and foreground its window (or the
 /// already-visible window is activated). Must be called on the UI thread before opening the window.
-uint64_t mateinate_single_instance_claim(void) {
+uint32_t mateinate_single_instance_claim(uint32_t testing) {
     if (g_instance_mutex) return 1u;
     for (int round = 0; round < 8; round++) {
-        HANDLE mutex = CreateMutexW(NULL, TRUE, MATEINATE_SINGLE_INSTANCE_MUTEX);
+        HANDLE mutex = CreateMutexW(NULL, TRUE, testing ? NULL : MATEINATE_SINGLE_INSTANCE_MUTEX);
         if (!mutex) return 1u;
         if (GetLastError() != ERROR_ALREADY_EXISTS) {
             g_instance_mutex = mutex;
@@ -228,7 +228,7 @@ static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     }
     // Explorer restarted or the taskbar was recreated: put our icon back.
     if (g_taskbar_created_message != 0u && msg == g_taskbar_created_message) {
-        if (!g_quitting) (void)tray_add_icon();
+        if (!g_quitting && !tray_add_icon()) tray_show_window(hwnd);
         return 0;
     }
     // Notification-area mouse events.
@@ -242,7 +242,7 @@ static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     }
     if (msg == WM_CLOSE) {
-        if (g_quitting) {
+        if (g_quitting || !g_icon_added) {
             WNDPROC orig = g_orig_wndproc;
             if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -305,7 +305,7 @@ static uint64_t tray_attach_failed(uint64_t host, HWND hwnd) {
 /// (no-op when the caller already opened it hidden), and returns 1 on success. Returns 0 if the
 /// window could not be found or the icon could not be added; the window is then shown and keeps
 /// its normal close behavior.
-uint64_t mateinate_tray_attach_host(uint64_t host) {
+uint32_t mateinate_tray_attach_host(uint64_t host) {
     HWND hwnd = (HWND)blood_win_hwnd_for_host(host);
     if (!hwnd || !IsWindow(hwnd)) return 0u;
     if (g_hwnd == hwnd && g_icon_added) {
@@ -349,7 +349,7 @@ uint64_t mateinate_tray_attach_host(uint64_t host) {
 }
 
 /// Hides the app window to the notification area (Esc while the window is open).
-uint64_t mateinate_tray_hide_host(uint64_t host) {
+uint32_t mateinate_tray_hide_host(uint64_t host) {
     if (!g_hwnd || !g_icon_added) return 0u;
     HWND hwnd = (HWND)blood_win_hwnd_for_host(host);
     if (!hwnd || hwnd != g_hwnd || !IsWindow(hwnd)) return 0u;
@@ -359,14 +359,14 @@ uint64_t mateinate_tray_hide_host(uint64_t host) {
 
 /// Whether the tray-owned window is currently hidden (in the notification area or before the
 /// first show). The UI loop uses this to skip rendering while hidden while keeping timers alive.
-uint64_t mateinate_tray_window_hidden(void) {
+uint32_t mateinate_tray_window_hidden(void) {
     if (!g_hwnd || !IsWindow(g_hwnd)) return 0u;
     return IsWindowVisible(g_hwnd) ? 0u : 1u;
 }
 
 /// Removes the tray icon, restores the original window procedure if the window still exists,
 /// releases the loaded icon and the single-instance lock. Safe to call when nothing was attached.
-uint64_t mateinate_tray_destroy(void) {
+uint32_t mateinate_tray_destroy(void) {
     tray_remove_icon();
     tray_release_globals();
     if (g_instance_mutex) {
