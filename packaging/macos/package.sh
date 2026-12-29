@@ -50,7 +50,7 @@ say "Building macOS arm64 binary with $(blood --version | sed -n '1p')"
 (cd "$REPO_ROOT" && blood build -o "$MACOS_DIR/mateinate")
 chmod 0755 "$MACOS_DIR/mateinate"
 file "$MACOS_DIR/mateinate"
-lipo -verify_arch arm64 "$MACOS_DIR/mateinate"
+lipo "$MACOS_DIR/mateinate" -verify_arch arm64
 xcrun vtool -show-build "$MACOS_DIR/mateinate" | tee "$OUT_DIR/build-info.txt"
 awk '$1 == "minos" && $2 + 0 <= 15 { ok=1 } END { exit !ok }' "$OUT_DIR/build-info.txt" || die "Binary requires a newer macOS than 15.0"
 
