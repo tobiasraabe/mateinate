@@ -26,7 +26,7 @@ Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose h
 
 ### How the scene works
 
-[Watch the preparation and return to night](docs/animations/serra.gif) in a sampled Windows capture.
+[Watch the preparation and return to night](docs/animations/chimarrao.gif) in a sampled Windows capture.
 
 The artwork fills a 456 × 192 point landscape. The header and timer share its sky. Georgia is used when available, with a fallback to system fonts.
 
@@ -49,7 +49,7 @@ blood check
 blood test
 ```
 
-Commit the SVGs and the regenerated `serra_assets.blood` together. The normal Blood build uses the checked-in textures and needs neither Node nor resvg. The generator rasterizes at 3× with resvg, converts premultiplied pixels to straight-alpha RGBA and packs repeated colors into runs. At window creation, the app caches 15 packet angles and 29 thermos angles for hosts that ignore image rotation. During animation, Blood positions and fades the layers and draws the falling yerba, stream and steam on a transparent canvas.
+Commit the SVGs, updated icons and regenerated `serra_assets.blood` together. The normal Blood build uses the checked-in textures and needs neither Node nor resvg. The generator rasterizes at 3× with resvg, converts premultiplied pixels to straight-alpha RGBA and packs repeated colors into runs. At window creation, the app caches 15 packet angles and 29 thermos angles for hosts that ignore image rotation. During animation, Blood positions and fades the layers and draws the falling yerba, stream and steam on a transparent canvas.
 
 ## Run it
 
@@ -126,9 +126,13 @@ A practical caveat: this prevents the operating system from sleeping the machine
 
 ## App icon
 
+<img src="assets/mateinate-512.png" width="112" alt="Terracotta mate gourd against the sunrise over Serra">
+
+The [artwork build](#editing-the-artwork) also generates the icon family from the gourd and yerba SVGs. Edit the composition in [icon.cjs](tools/serra/icon.cjs). At 32 px and below a single gold band replaces the zigzag pattern and the bombilla is thicker.
+
 | Asset | Purpose |
 | --- | --- |
-| `assets/mateinate.svg` | Editable vector source: label-yellow rounded tile, dark gourd and bombilla, green mate heap, terracotta dots. |
+| `assets/mateinate.svg` | Standalone SVG of the terracotta gourd, sunrise and hills. |
 | `assets/mateinate-512.png` | Transparent 512 px raster for documentation, Linux `.desktop` / icon themes and further platform packaging. |
 | `assets/mateinate.ico` | Multi-resolution Windows icon (16, 24, 32, 48, 64, 128, 256 px). |
 

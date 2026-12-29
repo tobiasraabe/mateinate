@@ -49,3 +49,4 @@ fs.writeFileSync(path.join(root, 'serra_assets.blood'), [
   ...layers.map(raster),
   '    move art', '}', ''
 ].join('\n'))
+require('./icon.cjs')
