@@ -4,7 +4,9 @@ A traditional mate / chimarrão–themed keep-awake app, built in [Blood](https:
 
 Repository: [github.com/tobiasraabe/mateinate](https://github.com/tobiasraabe/mateinate)
 
-![Serra at night, adding yerba, pouring hot water and ready](docs/screenshots/serra.png)
+<p align="center">
+  <img src="docs/animations/serra.png" width="456" alt="Mateinate starts at night. The sun rises, yerba fills the gourd and the thermos pours hot water. Stopping returns the scene to night.">
+</p>
 
 Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The header shows Awake only after the system accepts the request.
 
@@ -26,7 +28,7 @@ Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose h
 
 ### How the scene works
 
-[Watch the preparation and return to night](docs/animations/chimarrao.gif) in a sampled Windows capture.
+[View the four stages as still images](docs/screenshots/serra.png).
 
 The artwork fills a 456 × 192 point landscape. The header and timer share its sky. Georgia is used when available, with a fallback to system fonts.
 
