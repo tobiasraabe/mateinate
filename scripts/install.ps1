@@ -42,6 +42,8 @@
     Autostart policy: a fresh install turns autostart ON by default, matching the setup
     wizard's checked "Start Mateinate when I sign in" task. On an upgrade the existing choice
     is kept unless -Autostart or -NoAutostart is passed. Silent installs never launch the app.
+    A running Mateinate, including one hidden in the notification area, is closed cleanly by
+    the installer/uninstaller before files are replaced or removed.
 
 .NOTES
     The setup programme is unsigned. Windows SmartScreen may warn about an unknown publisher

@@ -38,7 +38,7 @@ There is no `.rpm`: nfpm can emit one, but RPM runtime dependency names differ a
 
 ## Updating package helpers
 
-- `packaging/windows/mateinate.iss`: keep the `AppId` GUID stable. `scripts/install.ps1` locates the uninstaller through `{AppId}_is1`.
+- `packaging/windows/mateinate.iss`: keep the `AppId` GUID stable. `scripts/install.ps1` locates the uninstaller through `{AppId}_is1`. The `[Code]` section matches the exact `BloodUiWindowClass` / `Mateinate` window with Win32 `FindWindowW` (Inno's `FindWindowByWindowName` matches substrings) and posts `WM_APP + 0x52` so the tray app exits cleanly before upgrade/uninstall; keep that id in sync with `MATEINATE_MSG_QUIT_FOR_UPDATE` in `win_tray.c`.
 - `packaging/linux/ci-build-ubuntu22.sh`: all downloaded tools (wgpu-native, appimagetool, nfpm) are version- and SHA-256-pinned at the top; bump them together. Blood is installed with its official installer at `BLOOD_VERSION`.
 - `scripts/install.sh` and `scripts/install.ps1`: uploaded verbatim, so edits only reach users with the next release. Both resolve the latest version from `SHA256SUMS.txt` (`releases/latest/download/SHA256SUMS.txt`) to avoid GitHub API rate limits, and both support `MATEINATE_RELEASE_BASE_URL` for mirrors and local tests (checksum verification stays on).
 
