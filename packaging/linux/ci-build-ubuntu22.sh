@@ -38,13 +38,17 @@ uname -sm
 ldd --version | head -n 1
 
 # ---------------------------------------------------------------------------- toolchain
+say "Installing base tools (the ubuntu:22.04 image has no curl yet)"
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+    ca-certificates curl git unzip xz-utils file binutils
+
 say "Installing Clang/LLD ${LLVM_MAJOR} and pkg/ui desktop development libraries"
 install -d -m 0755 /etc/apt/keyrings
 curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
 echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-${LLVM_MAJOR} main" > /etc/apt/sources.list.d/llvm.list
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-    ca-certificates curl git unzip xz-utils file binutils \
     "clang-${LLVM_MAJOR}" "lld-${LLVM_MAJOR}" "libclang-rt-${LLVM_MAJOR}-dev" \
     libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
     libfreetype-dev libharfbuzz-dev libfontconfig1-dev libdbus-1-dev
