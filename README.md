@@ -6,7 +6,7 @@ Repository: [github.com/tobiasraabe/mateinate](https://github.com/tobiasraabe/ma
 
 ![Serra at night, adding yerba, pouring hot water and ready](docs/screenshots/serra.png)
 
-Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The UI keeps the header, timer and active strip truthful, so it never pretends to keep a machine awake after a failed request.
+Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose how long to keep the machine awake, press **Start**, and it asks the OS to hold the system awake until the timer runs out or you press **Stop**. The header shows Awake only after the system accepts the request.
 
 ## What it does
 
@@ -19,20 +19,37 @@ Mateinate is a small caffeinate-style app for Windows, macOS and Linux. Choose h
 - **System + Wi-Fi first, display optional** — a session always holds the system awake, which keeps the network stack and Wi-Fi alive. **Keep the screen on** is a separate, description-free toggle: turn it off and the display may dim or sleep while the machine and its network stay up.
 - **Serra landscape** — A moonlit valley turns to daylight when a session starts. Yerba falls into the gourd before the thermos pours hot water. Stop or let the timer expire to return to night.
 - **Countdown** — The large timer above the valley uses smaller type for long durations. Open-ended sessions show ∞. Until shows the target clock time before starting and a countdown with the target underneath while active.
-- **Compact active strip** — only while running, two small pills appear under the timer: `System + Wi-Fi awake` and either `Screen stays on` or `Screen may sleep`.
+- **Session status** — The header shows whether the screen stays on or may sleep during an active session.
 - **Traditional mate art & app icon** — the gourd, bombilla and Brazilian hot-water thermos, with warm label yellow, bottle-glass greens, cream paper and a terracotta accent. No third-party branding. The matching app icon is embedded in the Windows executable and used for Explorer, taskbar, title bar and Alt-Tab.
 - **Safe cleanup** — stopping, timer expiry, closing the window, or pressing `Esc` releases the hold. If the app crashes, the macOS and Linux helpers also exit on their own.
 - **Cross-platform UI** — one Blood `ui` layout for all three desktops; no network access, no background service or tray process.
 
 ### How the scene works
 
-The native Blood UI paints the sky and hills behind a separate foreground canvas. Both layers occupy the same 480 × 204 point area. The countdown and hold status have their own space above and below the artwork.
+[Watch the preparation and return to night](docs/animations/serra.gif) in a sampled Windows capture.
+
+The artwork fills a 456 × 192 point landscape. The header and timer share its sky. Georgia is used when available, with a fallback to system fonts.
 
 - **First 2.2 seconds** — The sun rises, the packet tips and the gourd fills with yerba.
-- **Next 2 seconds** — The thermos moves into position, pours and returns upright. GPU-driven steam and bubbles continue while the session is active.
+- **Next 2 seconds** — The thermos moves into position, pours and returns upright. GPU-driven wisps of steam continue while the session is active.
 - **Stop or expiry** — The water drains and night returns over 0.9 seconds. Stopping during sunrise fades the partially lit sky without starting a pour.
 
 The timer starts immediately. The animation never delays a hold or its release.
+
+### Editing the artwork
+
+The editable SVG layers live in [assets/serra](assets/serra). After editing them, regenerate the embedded textures from the repository root.
+
+```sh
+cd tools/serra
+npm ci --ignore-scripts
+npm run build
+cd ../..
+blood check
+blood test
+```
+
+Commit the SVGs and the regenerated `serra_assets.blood` together. The normal Blood build uses the checked-in textures and needs neither Node nor resvg. The generator rasterizes at 3× with resvg, converts premultiplied pixels to straight-alpha RGBA and packs repeated colors into runs. At window creation, the app caches 15 packet angles and 29 thermos angles for hosts that ignore image rotation. During animation, Blood positions and fades the layers and draws the falling yerba, stream and steam on a transparent canvas.
 
 ## Run it
 
@@ -95,7 +112,7 @@ That maps to the native APIs like this:
 - **macOS:** `caffeinate -i -m -s -w <pid>` always holds system/idle/disk assertions; `-d` (display) is added only when the screen option is on.
 - **Linux:** `systemd-inhibit --what=sleep` always blocks system sleep; `idle` is added to `--what` only when the screen option is on.
 
-The active strip spells this out live: with the screen option off and a session running it reads `System + Wi-Fi awake` beside `Screen may sleep`.
+With the screen option off, the running header reads “Awake · Screen may sleep”.
 
 A practical caveat: this prevents the operating system from sleeping the machine and suspending the network stack. A Wi-Fi adapter driver configured to aggressively power-save, a VPN reconnecting, or a router/ISP drop can still interrupt connectivity; those are outside what a keep-awake app controls.
 
@@ -105,7 +122,7 @@ A practical caveat: this prevents the operating system from sleeping the machine
 - `Tab` / `Shift+Tab` moves focus, including into the editable fields; `Enter` or `Space` activates focused tabs, chips, nudges and the main button; fields accept typing, selection, copy/paste and normal caret keys.
 - `Ctrl+A` selects a field's current value, so typing a new number replaces it.
 - `Esc` closes the window and releases the hold.
-- The timer ticks five times per second, but countdown labels only change once per second; GPU drift animates bubbles and steam, and the pour/drain transition at roughly 60 fps while it runs.
+- The timer ticks five times per second, but countdown labels only change once per second; GPU drift animates the steam. The preparation and drain transitions request redraws every 16 ms.
 
 ## App icon
 
@@ -123,8 +140,9 @@ A practical caveat: this prevents the operating system from sleeping the machine
 | --- | --- |
 | `core.blood` | Pure session model: Quick presets, `quick_open` memory, custom hours clamping, 24-hour clock part helpers, "until" delay math, countdown formatting, progress, notice clearing, hold/release/acquire command vocabulary. No clock reads or OS calls. 22 unit tests. |
 | `platform.blood` | Platform layer: Windows direct FFI to `kernel32!SetThreadExecutionState`; macOS/Linux detached helper processes via `std.sys.spawn_io`; `now_moment` reads monotonic + local wall clocks. 2 tests. |
-| `screen.blood` | Entire visual design, adaptive countdown font, editable-field and wheel draft logic, mode tabs, chimarrao pose math + canvas art, accessible labels and headless layout/edit/routing/animation tests. |
-| `main.blood` | `ui.run` wiring, epoch-based timer and animation scheduling, ambient service providers. |
+| `screen.blood` | Window layout, adaptive countdown font, editable-field and wheel draft logic, mode tabs, chimarrão timing, accessible labels and headless layout/edit/routing/animation tests. |
+| `serra.blood` | Texture loading, sprite positioning, rotation cache and live canvas effects. |
+| `main.blood` | Window setup, epoch-based timer and animation scheduling, ambient service providers. |
 | `package.blood` | Dependencies (`ui`, `motion`), Windows icon/version metadata, GUI subsystem, and the `SetThreadExecutionState` FFI symbol allowlist. |
 
 ### Platform mechanisms
@@ -135,7 +153,7 @@ A practical caveat: this prevents the operating system from sleeping the machine
 | macOS | `/usr/bin/caffeinate` with `-i -m -s`, plus `-d` when the display option is on, and `-w <our pid>`. It holds assertions while Mateinate lives and exits by itself if Mateinate disappears. | The helper is sent `SIGTERM`, releasing the assertions immediately. |
 | Linux | `systemd-inhibit --mode=block --what=sleep` (or `idle:sleep` when the display option is on) runs a tiny `sh` loop that watches Mateinate's PID. | The helper is sent `SIGTERM`; if Mateinate crashes, the loop notices the missing parent within two seconds and exits, releasing the inhibitor. |
 
-On Linux the display option adds `idle` to the logind inhibitor; whether that also keeps the physical screen lit depends on the desktop environment honoring logind idle inhibitors. The active strip shows what is held; if a helper cannot start, the session unwinds and a warning pill names what failed.
+On Linux the display option adds `idle` to the logind inhibitor; whether that also keeps the physical screen lit depends on the desktop environment honoring logind idle inhibitors. If a helper cannot start, the session unwinds and a warning under the timer names what failed.
 
 ### Cross-platform status before the Serra redesign
 
@@ -149,7 +167,7 @@ Verified in this workspace with Blood `0.0.26`:
 
 - Blood is pre-alpha; this project pins package versions in `package.lock`.
 - Unsupported targets (for example WebAssembly) show a warning instead of claiming the machine is held awake.
-- If a helper cannot start, the session unwinds, the button returns to **Start**, and a red warning pill under the timer explains what failed.
+- If a helper cannot start, the session unwinds, the button returns to **Start**, and a warning under the timer explains what failed.
 
 ## License
 

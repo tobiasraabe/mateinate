@@ -1,0 +1,172 @@
+namespace mateinate
+
+/// Uploaded once per window. UI frames keep just the texture handles.
+pub struct Serra {
+    stars: ui.ImageId = ui.ImageId.none()
+    sun: ui.ImageId = ui.ImageId.none()
+    hills: ui.ImageId = ui.ImageId.none()
+    night: ui.ImageId = ui.ImageId.none()
+    gourd: ui.ImageId = ui.ImageId.none()
+    water: ui.ImageId = ui.ImageId.none()
+    yerba: ui.ImageId = ui.ImageId.none()
+    packet: Vec<Frame> = Vec.new<Frame>()
+    thermos: Vec<Frame> = Vec.new<Frame>()
+}
+
+priv fn nibble(b: u8) -> u8 {
+    if b <= 57u8 { b - 48u8 } else { b - 87u8 }
+}
+
+priv fn unpack(w: u64, h: u64, packed: str) -> Vec<u8> {
+    let source = std.bytes.of_str(packed)
+    let bytes = Vec.with_capacity<u8>(source.len() / 2u64)
+    for i in 0..(source.len() / 2u64) {
+        bytes.push(nibble(source[i * 2u64]) * 16u8 + nibble(source[i * 2u64 + 1u64]))
+    }
+    let pixels = Vec.with_capacity<u8>(w * h * 4u64)
+    for i in 0..(bytes.len() / 6u64) {
+        let j = i * 6u64
+        let count = bytes[j].to_u64() * 256u64 + bytes[j + 1u64].to_u64()
+        for _ in 0..count {
+            pixels.push(bytes[j + 2u64])
+            pixels.push(bytes[j + 3u64])
+            pixels.push(bytes[j + 4u64])
+            pixels.push(bytes[j + 5u64])
+        }
+    }
+    assert pixels.len() == w * h * 4u64
+    move pixels
+}
+
+pub fn upload_layer(mut window: ui.Window, w: u64, h: u64, packed: str) -> ui.ImageId needs { ui.WindowHost } {
+    let pixels = unpack(w, h, packed)
+    window.upload_image(pixels, w, h)
+}
+
+/// Some desktop hosts ignore Style.rotation on images. Cache the two small
+/// props at discrete angles once, keeping the spout local to its texture.
+/// Only the orientation is indexed. Position, opacity and flow are continuous.
+pub struct Frame {
+    image: ui.ImageId
+    left: f32
+    top: f32
+    w: f32
+    h: f32
+}
+
+pub fn turns(mut window: ui.Window, w: u64, h: u64, packed: str, flask: bool) -> Vec<Frame> needs { ui.WindowHost } {
+    let source = unpack(w, h, packed)
+    let frames = Vec.new<Frame>()
+    let steps: u64 = if flask { 28u64 } else { 14u64 }
+    for i in 0..(steps + 1u64) {
+        let angle = i.to_f32() / steps.to_f32() * (if flask { -55.0 } else { 15.0 }) * motion.TAU / 360.0
+        let sn = std.f32.sin(angle)
+        let cs = std.f32.cos(angle)
+        let left = std.num.min<f32>(0.0, -sn * h.to_f32())
+        let top = std.num.min<f32>(0.0, sn * w.to_f32())
+        let width = (cs * w.to_f32() + std.f32.abs(sn) * h.to_f32() + 1.0).to_i32().to_u64()
+        let height = (cs * h.to_f32() + std.f32.abs(sn) * w.to_f32() + 1.0).to_i32().to_u64()
+        let out = Vec.filled<u8>(width * height * 4u64, 0u8)
+        for y in 0..height {
+            let dy = y.to_f32() + top + 0.5
+            for x in 0..width {
+                let dx = x.to_f32() + left + 0.5
+                let u = dx * cs + dy * sn
+                let v = dy * cs - dx * sn
+                if u >= 0.0 && u < w.to_f32() && v >= 0.0 && v < h.to_f32() {
+                    let src = (v.to_i32().to_u64() * w + u.to_i32().to_u64()) * 4u64
+                    let dest = (y * width + x) * 4u64
+                    for k in 0..4u64 { out[dest + k] = source[src + k] }
+                }
+            }
+        }
+        let image = window.upload_image(out, width, height)
+        frames.push(Frame { image, left: left / 3.0, top: top / 3.0, w: width.to_f32() / 3.0, h: height.to_f32() / 3.0 })
+    }
+    move frames
+}
+
+priv fn index(t: f32, count: u64) -> u64 {
+    (ui.clamp01(t) * (count - 1u64).to_f32() + 0.5).to_i32().to_u64()
+}
+
+
+
+/// The original artwork uses a 380 x 160 view box. The window is 1.2x larger.
+priv fn layer(mut v: ui.View<Msg>, key: str, image: ui.ImageId, x: f32, y: f32, w: f32, h: f32, style: ui.Style) {
+    let paint = v.style(style)
+    let pad = ui.Insets { left: 1.2 * x, top: 1.2 * y }
+    v.row(key, ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        v.image_styled("art", ui.Size { w: 1.2 * w, h: 1.2 * h }, image, paint)
+    }
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * 1.2, y * 1.2) }
+
+priv fn spout_x(p: ScenePose) -> f32 { 253.0 + 51.0 * (1.0 - p.thermos) - 13.0 * p.tilt }
+priv fn spout_y(p: ScenePose) -> f32 { 44.0 + 10.0 * p.tilt }
+
+/// Only the moving particles, water and steam need live paths.
+priv fn effects(mut c: ui.canvas.Ctx, p: ScenePose) {
+    if p.grains > 0.0 && p.grains < 1.0 {
+        for i in 0..32u64 {
+            let t = (p.grains - i.to_f32() * 0.024) * 4.0
+            if t > 0.0 && t < 1.0 {
+                let x = 147.0 + (18.0 + (i % 6u64).to_f32() * 3.0) * t
+                let y = 65.0 - 4.0 * t + 9.0 * t * t
+                let ink = if i % 2u64 == 0u64 { forest() } else { ui.Color.from_rgb(0x89972Fu32, 1.0) }
+                ui.canvas.Ctx.line(mut c, pt(x, y), pt(x + 1.6, y + 1.0), ui.canvas.StrokeStyle { width: 3.0, ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    if p.stream > 0.01 {
+        let x = spout_x(p)
+        let y = spout_y(p)
+        ui.canvas.Ctx.quad_bezier(mut c, pt(x, y + 3.0), pt(x - 22.0, y + 2.0), pt(196.0, 72.0),
+            ui.canvas.StrokeStyle { width: 6.0 * p.stream, ink: ui.Color.from_rgb(0xFFE197u32, 1.0), caps: ui.CAP_ROUND })
+    }
+    if p.water > 0.3 {
+        for i in 0..2u64 {
+            let x = 176.0 + i.to_f32() * 13.0
+            let steam = ui.canvas.StrokeStyle {
+                width: 3.2, ink: ui.Color.with_alpha(paper(), 0.94 * p.water), caps: ui.CAP_ROUND,
+                drift: .Breathe { period_ns: 1_700_000_000u64 + i * 400_000_000u64, low: 0.18 }
+            }
+            ui.canvas.Ctx.cubic_bezier(mut c, pt(x, 54.0), pt(x + 10.0, 44.0), pt(x - 9.0, 41.0), pt(x, 29.0), steam)
+        }
+    }
+}
+
+priv fn valley(mut v: ui.View<Msg>, a: Serra, p: ScenePose) {
+    let day = p.daylight
+    v.stack("valley", ui.Box { w: .Fill, h: .Fixed { pt: 192.0 } }) { mut v =>
+        layer(mut v, "stars", a.stars, 0.0, 0.0, 380.0, 70.0, ui.Style { opacity: 1.0 - day })
+        layer(mut v, "sun", a.sun, 118.0, 7.0 + 8.0 * (1.0 - day), 144.0, 144.0,
+            ui.Style { scale: 0.1 + day * 0.9, anchor_y: 1.0, opacity: day })
+        layer(mut v, "night", a.night, 0.0, 0.0, 380.0, 160.0, ui.Style {})
+        layer(mut v, "hills", a.hills, 0.0, 0.0, 380.0, 160.0, ui.Style { opacity: day })
+        layer(mut v, "gourd", a.gourd, 130.0, 22.0, 120.0, 125.0, ui.Style {})
+        layer(mut v, "water", a.water, 174.0, 66.0, 38.0, 12.0, ui.Style { opacity: p.water })
+        layer(mut v, "yerba", a.yerba, 155.0, 57.0, 40.0, 22.0, ui.Style {
+            scale: 0.1 + 0.9 * p.yerba - 0.13 * p.water, anchor_y: 1.0, opacity: p.yerba
+        })
+        if p.packet > 0.0 && !a.packet.is_empty() {
+            let f = a.packet[index(p.packet, a.packet.len())]
+            layer(mut v, "packet", f.image, 16.0 + 62.0 * p.packet + f.left, 4.0 + f.top,
+                f.w, f.h, ui.Style { opacity: p.packet })
+        }
+        if p.thermos > 0.0 && !a.thermos.is_empty() {
+            let f = a.thermos[index(p.tilt, a.thermos.len())]
+            layer(mut v, "thermos", f.image, spout_x(p) + f.left, spout_y(p) + f.top,
+                f.w, f.h, ui.Style { opacity: p.thermos })
+        }
+        v.canvas("effects", ui.Size { w: WIN_W, h: 192.0 }, |mut c, _| effects(mut c, p))
+    }
+}
+
+test "layer decoding preserves alpha, repeated colors and runs over 255 pixels" {
+    let rgba = unpack(258u64, 1u64, "0101fff8e6800001163e30ff")
+    assert rgba[0u64] == 255u8 && rgba[1027u64] == 128u8
+    assert rgba[1028u64] == 22u8 && rgba[1031u64] == 255u8
+    assert index(0.0, 29u64) == 0u64 && index(1.0, 29u64) == 28u64
+}

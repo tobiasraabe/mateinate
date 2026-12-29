@@ -7,7 +7,19 @@ namespace mateinate
 /// power symbol used by `platform.blood` (pruned on other targets).
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower } {
-        ui.run(WIN_TITLE, WIN_W, WIN_H, AppState {}, draw, |mut s, move msg, move cmds| {
+        let window = ui.Window.open(WIN_W, WIN_H, WIN_TITLE, .Dark, .Standard {})
+        if !window.is_open() { return 2u8 }
+        defer window.close()
+        let scene = ui.Scene.open<Msg>(160, WIN_W, WIN_H)
+        let state = AppState { art: load_serra(mut window) }
+        if window.font(ui.FACE_USER, "Georgia", ui.FACE_REGULAR) || window.font(ui.FACE_USER, "serif", ui.FACE_REGULAR) {
+            state.timer_face = ui.FACE_USER
+        }
+        let bold = ui.FACE_USER + 1u8
+        if window.font(bold, "Georgia", ui.FACE_BOLD) || window.font(bold, "serif", ui.FACE_BOLD) {
+            state.title_face = bold
+        }
+        window.run_with(mut scene, mut state, 16u64, draw, |mut s, move msg, move cmds| {
             match msg {
                 .Tick(epoch) => {
                     // Stale timer callbacks from before a stop/restart carry an old epoch.
@@ -108,5 +120,6 @@ pub fn main() -> u8 {
             }
             cmds
         })
+        0u8
     }
 }
