@@ -1,0 +1,51 @@
+namespace mateinate
+
+pub extern service Preferences {
+    fn load() -> u64 = "mateinate_load";
+    fn save(value: u64) -> u32 = "mateinate_save";
+}
+
+// Version 1, decimal fields from right to left: mode, preset, quick open,
+// display, two digits of custom hours, four digits of local minutes.
+fn settings(m: Model) -> u64 {
+    let mode: u64 = match m.timing {
+        .Preset => 0u64,
+        .Hours => 1u64,
+        .Until => 2u64,
+        .Open => 3u64,
+    }
+    let quick = if m.quick_open { 100u64 } else { 0u64 }
+    let screen = if m.display { 1000u64 } else { 0u64 }
+    10_000_000_000u64 + m.until_minute * 1_000_000u64 + m.custom_hours * 10000u64 + screen + quick + m.preset * 10u64 + mode
+}
+
+fn restore_settings(mut m: Model, value: u64) {
+    let mode = value % 10u64
+    let preset = value / 10u64 % 10u64
+    let quick = value / 100u64 % 10u64
+    let screen = value / 1000u64 % 10u64
+    let hours = value / 10000u64 % 100u64
+    let minute = value / 1_000_000u64 % 10000u64
+    if value / 10_000_000_000u64 != 1u64 || mode > 3u64 || preset >= FIXED_COUNT || quick > 1u64 || screen > 1u64 || hours < MIN_CUSTOM_HOURS || hours > MAX_CUSTOM_HOURS || minute >= 1440u64 { return }
+    m.timing = match mode {
+        0u64 => .Preset,
+        1u64 => .Hours,
+        2u64 => .Until,
+        _ => .Open,
+    }
+    m.quick_open = quick == 1u64
+    m.display = screen == 1u64
+    m.preset = preset
+    m.custom_hours = hours
+    m.until_minute = minute
+}
+
+test "restore choices without resuming an active hold" {
+    let old = Model { timing: .Until, active: true, quick_open: true, display: false, custom_hours: 24u64, until_minute: 1439u64, preset: 3u64 }
+    let fresh = Model {}
+    restore_settings(mut fresh, settings(old))
+    assert settings(fresh) == settings(old)
+    assert !fresh.active && fresh.hold is .Rest
+    restore_settings(mut fresh, 10_000_000_009u64)
+    assert settings(fresh) == settings(old)
+}

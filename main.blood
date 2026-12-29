@@ -9,7 +9,7 @@ const HIDDEN_CLOCK_NS: u64 = 90_000_000u64
 /// The ambient providers cover the window host, clock, child-process helpers on macOS/Linux, the
 /// Windows power symbol and the Windows tray helper (both pruned on other targets).
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, WinTray } {
+    provide { ui.WindowHost, std.sys.SystemProcess, std.sys.Clock.Live, WinPower, WinTray, Preferences } {
         // On Windows, a second launch must not create a second tray icon or window. The existing
         // instance is asked to come forward (and this process exits quietly before opening any
         // window). Other targets keep the ordinary behavior.
@@ -40,6 +40,8 @@ pub fn main() -> u8 {
 
         let w = ui.Scene.open<Msg>(256u64, WIN_W, WIN_H)
         let state = AppState { art: load_serra(mut sh) }
+        restore_settings(mut state.model, Preferences.load())
+        let saved = settings(state.model)
         if sh.font(ui.FACE_USER, "Georgia", ui.FACE_REGULAR) || sh.font(ui.FACE_USER, "serif", ui.FACE_REGULAR) {
             state.timer_face = ui.FACE_USER
         }
@@ -82,6 +84,11 @@ pub fn main() -> u8 {
                 draw,
                 |mut s, move msg, move cmds| on_msg(mut s, move msg, move cmds, tray_active, host),
             )
+            let choices = settings(state.model)
+            if choices != saved {
+                let _ = Preferences.save(choices)
+                saved = choices
+            }
             if !alive { break }
             if hidden && w.next_deadline_ns() is .Some(_) {
                 // Timers fire when the scene clock sees an event; nudge it while hidden.
