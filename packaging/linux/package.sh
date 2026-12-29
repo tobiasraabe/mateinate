@@ -10,7 +10,7 @@
 # and calls this script. See README.md for the resulting runtime baseline.
 #
 # Environment:
-#   WGPU_NATIVE_PREFIX  dir holding include/webgpu/*.h and lib/libwgpu_native.so (default: ~/.local/wgpu-native)
+#   WGPU_NATIVE_PREFIX  prefix holding include/webgpu/*.h and lib/libwgpu_native.so (default: /usr/local)
 #   BLOOD_CC            compiler wrapper for pkg/ui (default: packaging/linux/wgpu-clang)
 #   APPIMAGETOOL        path to appimagetool; required when REQUIRE_PACKAGES=1
 #   NFPM                path to nfpm; required when REQUIRE_PACKAGES=1
@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERSION="${1:-${VERSION:-}}"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
-WGPU_NATIVE_PREFIX="${WGPU_NATIVE_PREFIX:-$HOME/.local/wgpu-native}"
+WGPU_NATIVE_PREFIX="${WGPU_NATIVE_PREFIX:-/usr/local}"
 BLOOD_CC="${BLOOD_CC:-$SCRIPT_DIR/wgpu-clang}"
 REQUIRE_PACKAGES="${REQUIRE_PACKAGES:-0}"
 

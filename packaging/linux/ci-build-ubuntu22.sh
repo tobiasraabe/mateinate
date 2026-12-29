@@ -7,9 +7,9 @@
 #     ubuntu:22.04 bash packaging/linux/ci-build-ubuntu22.sh
 #
 # Installs: Clang/LLD 19 (apt.llvm.org jammy), the real pkg/ui desktop dev libraries,
-# wgpu-native v29.0.0.0 (SHA-256 verified), Blood 0.0.26 (official installer, SHA-256 verified
-# by that installer), appimagetool 1.9.1 (SHA-256 verified) and nfpm 2.49.2 (SHA-256 verified).
-# All tool downloads are pinned; bump the versions and checksums together.
+# wgpu-native v29.0.0.0 into /usr/local (SHA-256 verified), Blood 0.0.26 (official installer,
+# SHA-256 verified by that installer), appimagetool 1.9.1 (SHA-256 verified) and nfpm 2.49.2
+# (SHA-256 verified). All tool downloads are pinned; bump the versions and checksums together.
 set -euo pipefail
 
 : "${VERSION:?set VERSION to the Mateinate version, e.g. 0.1.0}"
@@ -66,18 +66,27 @@ clang --version | sed -n '1p'
 ld.lld --version | sed -n '1p'
 
 # ---------------------------------------------------------------------------- wgpu-native
-say "Installing wgpu-native ${WGPU_NATIVE_VERSION} to /opt/wgpu-native"
-WGPU_PREFIX="/opt/wgpu-native"
-rm -rf "$WGPU_PREFIX"
-mkdir -p "$WGPU_PREFIX"
+# Blood's native link only allows -I/-L under the package root, /usr/lib, /usr/local/lib or
+# /opt/homebrew/lib, so install wgpu-native's headers and shared library into /usr/local (the
+# location the pkg/ui README documents). The packaged artifacts still bundle their own copy of
+# libwgpu_native.so and resolve it from lib/ (RUNPATH + launcher LD_LIBRARY_PATH), so end users
+# never need /usr/local/lib/libwgpu_native.so.
+say "Installing wgpu-native ${WGPU_NATIVE_VERSION} into /usr/local (headers + libwgpu_native.so)"
+WGPU_UNPACK="/tmp/wgpu-native"
+rm -rf "$WGPU_UNPACK"
+mkdir -p "$WGPU_UNPACK"
 curl -fsSL --retry 3 -o /tmp/wgpu-native.zip \
     "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_NATIVE_VERSION}/wgpu-linux-x86_64-release.zip"
 echo "${WGPU_ZIP_SHA256}  /tmp/wgpu-native.zip" | sha256sum -c -
-unzip -q -o /tmp/wgpu-native.zip -d "$WGPU_PREFIX"
-test -f "$WGPU_PREFIX/include/webgpu/webgpu.h"
-test -f "$WGPU_PREFIX/include/webgpu/wgpu.h"
-test -f "$WGPU_PREFIX/lib/libwgpu_native.so"
-export WGPU_NATIVE_PREFIX="$WGPU_PREFIX"
+unzip -q -o /tmp/wgpu-native.zip -d "$WGPU_UNPACK"
+rm -rf /usr/local/include/webgpu
+install -d -m 0755 /usr/local/include/webgpu /usr/local/lib
+install -m 0644 "$WGPU_UNPACK/include/webgpu/webgpu.h" "$WGPU_UNPACK/include/webgpu/wgpu.h" /usr/local/include/webgpu/
+install -m 0755 "$WGPU_UNPACK/lib/libwgpu_native.so" /usr/local/lib/libwgpu_native.so
+test -f /usr/local/include/webgpu/webgpu.h
+test -f /usr/local/include/webgpu/wgpu.h
+test -f /usr/local/lib/libwgpu_native.so
+export WGPU_NATIVE_PREFIX="/usr/local"
 
 # ---------------------------------------------------------------------------- Blood
 say "Installing Blood ${BLOOD_VERSION} (pinned to package.blood toolchain)"
