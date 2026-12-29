@@ -1,0 +1,23 @@
+#!/bin/sh
+# Mateinate launcher for Linux: resolves its own real location (even through a symlink such as
+# ~/.local/bin/mateinate or /usr/bin/mateinate) and runs the real binary next to the bundled
+# wgpu-native library, without relying on /usr/local/lib or LD_LIBRARY_PATH from the caller.
+set -eu
+
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+    DIR="$(CDPATH= cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+    TARGET="$(readlink "$SOURCE")"
+    case "$TARGET" in
+        /*) SOURCE="$TARGET" ;;
+        *) SOURCE="$DIR/$TARGET" ;;
+    esac
+done
+HERE="$(CDPATH= cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+
+if [ ! -x "$HERE/bin/mateinate" ]; then
+    echo "mateinate: missing $HERE/bin/mateinate; reinstall Mateinate." >&2
+    exit 127
+fi
+export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/bin/mateinate" "$@"

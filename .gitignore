@@ -8,5 +8,6 @@
 *.obj
 /mateinate
 /out/
+/dist/
 .DS_Store
 Thumbs.db

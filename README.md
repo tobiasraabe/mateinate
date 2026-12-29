@@ -58,6 +58,78 @@ No Bloodshot required: this is native runtime UI, not a pre-rendered film. The a
 | --- | --- |
 | ![Awake until 21:30](docs/screenshots/until-active.png) | ![Open-ended active](docs/screenshots/open-ended.png) |
 
+## Install
+
+Prebuilt builds are attached to [GitHub Releases](https://github.com/tobiasraabe/mateinate/releases). Every asset is listed in the release's `SHA256SUMS.txt`.
+
+| Platform | Architecture | Release assets |
+| --- | --- | --- |
+| Windows 10/11 | x64 | `Mateinate-<version>-windows-x64-setup.exe` (per-user installer), `Mateinate-<version>-windows-x64.zip` (portable) |
+| macOS 15+ | Apple Silicon (arm64) | `Mateinate-<version>-macos-arm64.dmg`, `Mateinate-<version>-macos-arm64.zip` |
+| Linux (glibc 2.35+) | x86-64 | `Mateinate-<version>-linux-x64.tar.gz`, `Mateinate-<version>-linux-x64.AppImage`, `Mateinate-<version>-linux-x64.deb` |
+
+Those are the only combinations built: no Intel Macs, no Linux arm64, no 32-bit, no Windows on ARM.
+
+### One-line installers
+
+**Windows (Windows PowerShell 5.1 or PowerShell 7), per-user, no admin:**
+
+```powershell
+irm https://github.com/tobiasraabe/mateinate/releases/latest/download/install.ps1 | iex
+```
+
+The script downloads `Mateinate-<version>-windows-x64-setup.exe`, verifies its SHA-256 against `SHA256SUMS.txt`, and runs the installer silently for the current user. `irm | iex` cannot take arguments, so use environment variables (or save the script and pass `-Version`, `-InstallDir`, `-Autostart`, `-NoAutostart`, `-Uninstall`):
+
+| Setting | Env var | Default |
+| --- | --- | --- |
+| Version | `MATEINATE_VERSION` | latest release |
+| Install directory | `MATEINATE_INSTALL_DIR` | `%LOCALAPPDATA%\Programs\Mateinate` |
+| Autostart | `MATEINATE_NO_AUTOSTART=1` (or `MATEINATE_AUTOSTART=1`) | on for a fresh install; existing choice kept on upgrades |
+| Uninstall | `MATEINATE_UNINSTALL=1` | |
+
+You can also run the `-setup.exe` directly. It is an Inno Setup installer that installs **per-user** to `%LOCALAPPDATA%\Programs\Mateinate` with no admin rights and no UAC prompt, creates a Start Menu shortcut and an **Apps & Features** uninstall entry, offers a **desktop shortcut** (unchecked by default) and **Start Mateinate when I sign in** (checked by default, stored as an `HKCU\...\Run` value). It launches Mateinate once at the end unless run silently. The app then starts at sign-in like any windowed app — this build has no background or tray mode.
+
+**macOS arm64 and Linux x86-64 (POSIX shell), per-user, no sudo:**
+
+```sh
+curl -fsSL https://github.com/tobiasraabe/mateinate/releases/latest/download/install.sh | sh
+```
+
+Add options after `sh -s --`:
+
+```sh
+curl -fsSL https://github.com/tobiasraabe/mateinate/releases/latest/download/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://github.com/tobiasraabe/mateinate/releases/latest/download/install.sh | sh -s -- --autostart
+curl -fsSL https://github.com/tobiasraabe/mateinate/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+| Option / env var | Effect |
+| --- | --- |
+| `--version X.Y.Z` / `MATEINATE_VERSION` | install a specific release instead of the latest |
+| `--autostart` / `MATEINATE_AUTOSTART=1` | start Mateinate at sign-in (opt-in) |
+| `--no-autostart` / `MATEINATE_AUTOSTART=0` | do not start at sign-in; removes an existing autostart entry |
+| `--uninstall` | remove the app and the files this installer owns |
+| `MATEINATE_INSTALL_DIR` | macOS: directory that receives `Mateinate.app` (default `~/Applications`); Linux: the app tree (default `~/.local/opt/mateinate`) |
+
+- **macOS:** installs `~/Applications/Mateinate.app`, replaces an older copy, and clears the `com.apple.quarantine` attribute for that app (the build is ad-hoc signed, not notarized). `--autostart` writes `~/Library/LaunchAgents/io.github.tobiasraabe.mateinate.plist`; `--uninstall` removes the app and the LaunchAgent.
+- **Linux:** installs to `~/.local/opt/mateinate` with a `~/.local/bin/mateinate` launcher symlink, `~/.local/share/applications/mateinate.desktop` and the 512 px icon in the hicolor theme. `--autostart` writes `~/.config/autostart/mateinate.desktop`; `--uninstall` removes everything it installed (the tree, launcher, desktop entry, icon, autostart entry).
+- Both scripts resolve the latest version from `SHA256SUMS.txt` (no GitHub API calls), verify the downloaded asset's SHA-256 fail-closed before installing, and leave an existing autostart choice alone on upgrades unless told otherwise. On macOS and Linux autostart is opt-in: at login Mateinate simply opens its visible window, since there is no tray/background mode yet.
+
+### Unsigned builds
+
+These builds are **unsigned**: no Windows code-signing certificate, no Apple Developer ID, no notarization. The macOS app is only ad-hoc signed (`codesign --sign -`), which is required to run at all on Apple Silicon. `SHA256SUMS.txt` lets you verify that a download matches what CI built; it says nothing about who built it, and there is no reputation or trust signal attached.
+
+- **Windows:** SmartScreen may show *"Windows protected your PC"* with an unknown publisher. Choose **More info → Run anyway**.
+- **macOS:** Gatekeeper will block a downloaded app on first launch. Right-click (Control-click) `Mateinate.app` → **Open** → **Open**, or allow it in **System Settings → Privacy & Security → Open Anyway**. If you unzipped the app by hand, you can also run `xattr -dr com.apple.quarantine /Applications/Mateinate.app`. `install.sh` already does this for the copy it installs.
+- **Linux:** no OS-level publisher prompt; verify with `sha256sum -c SHA256SUMS.txt` or let your package manager handle the `.deb`.
+
+### Linux runtime requirements
+
+The Linux builds are compiled on Ubuntu 22.04 x86-64 with Clang 19 and wgpu-native v29, giving a **glibc 2.35** baseline (Ubuntu 22.04+, Debian 12+, Fedora 36+ or equivalent), an x86-64 CPU and a working Vulkan driver (Mesa's lavapipe software driver also works in VMs). They are real GPU UI builds, not headless ones: `pkg/ui` is linked with Wayland/XCB, wgpu-native, HarfBuzz, FreeType and Fontconfig, and `libwgpu_native.so` ships inside the tar.gz, AppImage and `.deb` (resolved from `lib/` via an `$ORIGIN/../lib` RUNPATH and the launcher, never from `/usr/local/lib`).
+
+- Runtime shared libraries: glibc (`libc`, `libm`, `libdl`, `libpthread`), `libgcc_s.so.1`, `libwayland-client.so.0`, `libxcb.so.1`, `libxcb-randr.so.0`, `libxkbcommon.so.0`, `libfreetype.so.6`, `libharfbuzz.so.0`, `libfontconfig.so.1`, and the Vulkan loader `libvulkan.so.1` (loaded at runtime). A Wayland compositor or X11 display is required, and `systemd-inhibit` (systemd) is used to hold the keep-awake lock.
+- The `.deb` declares these dependencies for Debian/Ubuntu; on other distributions install the equivalents. No `.rpm` is published yet.
+
 ## Run it
 
 Install Blood from <https://github.com/anomalyco/blood> (this project was built with `v0.0.26`), then from this folder:
@@ -175,6 +247,7 @@ Verified in this workspace with Blood `0.0.26`:
 - Blood is pre-alpha; this project pins package versions in `package.lock`.
 - Unsupported targets (for example WebAssembly) show a warning instead of claiming the machine is held awake.
 - If a helper cannot start, the session unwinds, the button returns to **Start**, and a red warning pill under the dial explains what failed.
+- Maintainers: see [`docs/RELEASING.md`](docs/RELEASING.md) for how a release is cut.
 
 ## License
 

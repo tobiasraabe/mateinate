@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mateinate
+Comment=Keep your computer awake with a mate
+Exec=mateinate
+Icon=mateinate
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+Keywords=awake;caffeine;keep awake;sleep;inhibit;

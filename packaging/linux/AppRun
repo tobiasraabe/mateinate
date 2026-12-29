@@ -1,0 +1,11 @@
+#!/bin/sh
+# AppImage entry point: runs Mateinate from the extracted AppDir with its bundled wgpu-native.
+set -eu
+
+if [ -n "${APPDIR:-}" ]; then
+    HERE="$APPDIR"
+else
+    HERE="$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)"
+fi
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/usr/bin/mateinate" "$@"
