@@ -21,6 +21,8 @@ blood pkg fetch
 blood run
 ```
 
+On Windows, Mateinate starts in the notification area. Click its icon or launch it again to open the window.
+
 ## Using Mateinate
 
 Choose how long to keep your computer awake, then press **Start**.
@@ -33,7 +35,9 @@ Choose how long to keep your computer awake, then press **Start**.
 
 Turn off **Keep the screen on** to let the display sleep. If you change the mode or duration while Mateinate is running, the timer restarts immediately.
 
-Your usual sleep settings resume when the timer ends, you press **Stop** or you close the app. Press `Esc` to close it.
+Your usual sleep settings resume when the timer ends or you press **Stop**.
+
+On Windows, closing the window or pressing `Esc` hides Mateinate in the tray and keeps the timer running. To quit, right-click the tray icon and choose **Exit**. On macOS and Linux, closing the window or pressing `Esc` quits the app.
 
 ## Development
 

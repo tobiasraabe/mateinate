@@ -4,6 +4,7 @@ Package {
     entry: "mateinate.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
         Dep { name: "motion", source: .Blood },
     ]
     windows: Windows {
@@ -14,8 +15,19 @@ Package {
         copyright: "Copyright (c) 2026 Tobias Raabe"
     }
     ffi: Ffi {
-        symbols: ["SetThreadExecutionState"]
-        // GUI subsystem on Windows: double-clicking mateinate.exe opens only the window, no console.
-        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        symbols: [
+            "SetThreadExecutionState",
+            "mateinate_single_instance_claim",
+            "mateinate_tray_attach_host",
+            "mateinate_tray_hide_host",
+            "mateinate_tray_window_hidden",
+            "mateinate_tray_destroy",
+        ]
+        windows: Link {
+            c_sources: ["win_tray.c"]
+            libs: ["shell32", "user32"]
+            // GUI subsystem on Windows: double-clicking mateinate.exe opens only the window, no console.
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
     }
 }

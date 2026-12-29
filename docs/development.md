@@ -34,7 +34,7 @@ blood test
 blood lint
 ```
 
-The tests cover session timing, input handling, layout and animation. To check the native behavior, start a short session and confirm that the header shows **Awake**. Toggle the screen setting, change the duration, then press **Stop**. Also check that closing the window releases the sleep request.
+The tests cover session timing, input handling, layout and animation. To check the native behavior, start a short session and confirm that the header shows **Awake**. Toggle the screen setting, change the duration, then press **Stop**. On Windows, verify that closing the window preserves an active session, relaunching restores the same instance and **Exit** releases the hold. On macOS and Linux, closing the window should release the hold.
 
 ## Architecture
 
@@ -42,6 +42,7 @@ The tests cover session timing, input handling, layout and animation. To check t
 | --- | --- |
 | [core.blood](../core.blood) | Calculates deadlines, formats the countdown and decides when to request or release a hold. |
 | [platform.blood](../platform.blood) | Reads the clocks and manages native sleep requests. |
+| [win_tray.c](../win_tray.c) | Windows tray menu, single-instance lock and clean installer shutdown. |
 | [main.blood](../main.blood) | Opens the window, handles messages and schedules timer and animation updates. |
 | [screen.blood](../screen.blood) | Lays out the controls, handles editable fields and calculates animation poses. |
 | [serra.blood](../serra.blood) | Loads textures, positions the layers and draws the live effects. |
