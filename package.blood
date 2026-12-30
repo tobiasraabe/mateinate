@@ -18,6 +18,7 @@ Package {
     }
     ffi: Ffi {
         symbols: [
+            "mateinate_load", "mateinate_save",
             "SetThreadExecutionState",
             "mateinate_single_instance_claim",
             "mateinate_tray_attach_host",
@@ -25,9 +26,11 @@ Package {
             "mateinate_tray_window_hidden",
             "mateinate_tray_destroy",
         ]
+        linux: Link { c_sources: ["preferences.c"] }
+        macos: Link { c_sources: ["preferences.c"] }
         windows: Link {
-            c_sources: ["win_tray.c"]
-            libs: ["shell32", "user32"]
+            c_sources: ["win_tray.c", "preferences.c"]
+            libs: ["advapi32", "shell32", "user32"]
             // GUI subsystem on Windows: double-clicking mateinate.exe opens only the window, no console.
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
