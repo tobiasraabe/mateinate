@@ -52,7 +52,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
     "clang-${LLVM_MAJOR}" "lld-${LLVM_MAJOR}" "libclang-rt-${LLVM_MAJOR}-dev" \
     libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-    libfreetype-dev libharfbuzz-dev libfontconfig1-dev libdbus-1-dev
+    libfreetype-dev libharfbuzz-dev libfontconfig1-dev libdbus-1-dev libglib2.0-dev dbus-daemon python3-dbus python3-gi pkg-config
 
 ln -sf "$(command -v "clang-${LLVM_MAJOR}")" /usr/local/bin/clang
 if command -v "ld.lld-${LLVM_MAJOR}" >/dev/null 2>&1; then
@@ -116,6 +116,10 @@ export BLOOD_CC="$REPO_ROOT/packaging/linux/wgpu-clang"
 export APPIMAGETOOL="/opt/tools/appimagetool"
 export NFPM="/usr/local/bin/nfpm"
 export REQUIRE_PACKAGES=1
+
+say "Test tray registration, activation, host loss and quit in an isolated session"
+clang -I. packaging/linux/tray_test.c $(pkg-config --cflags --libs gio-2.0) -o /tmp/tray-test
+timeout 20 dbus-run-session -- /usr/bin/python3 packaging/linux/tray_test.py /tmp/tray-test
 
 say "blood check"
 blood check

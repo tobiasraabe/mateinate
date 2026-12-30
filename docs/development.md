@@ -8,7 +8,7 @@ Install [Blood](https://github.com/anomalyco/blood) and the tools for your platf
 | --- | --- |
 | Windows 10/11 x64 | Clang 16+, `lld-link`, MSVC C++ Build Tools and a Windows SDK. Blood `ui` targets Direct3D 12 / DirectWrite natively. |
 | macOS 15+ Apple Silicon | Xcode Command Line Tools 16.3 or newer. No extra libraries: `/usr/bin/caffeinate` ships with macOS. |
-| Linux x86-64 | Clang 19+, `wgpu-native` v29, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development packages, and `systemd-inhibit` at runtime. See the [Blood `ui` README](https://github.com/anomalyco/blood/blob/dev/pkg/ui/README.md) for the exact Linux setup. |
+| Linux x86-64 | Clang 19+, `wgpu-native` v29, GLib/GIO, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development packages, and `systemd-inhibit` at runtime. See the [Blood `ui` README](https://github.com/anomalyco/blood/blob/dev/pkg/ui/README.md) for the exact Linux setup. |
 
 From the repository root, fetch the dependencies and run the app.
 
@@ -34,7 +34,7 @@ blood test
 blood lint
 ```
 
-The tests cover session timing, input handling, layout and animation. To check the native behavior, start a short session and confirm that the header shows **Awake**. Toggle the screen setting, change the duration, then press **Stop**. On Windows, verify that closing the window preserves an active session, relaunching restores the same instance and **Exit** releases the hold. On macOS and Linux, closing the window should release the hold.
+The tests cover session timing, input handling, layout and animation. To check the native behavior, start a short session and confirm that the header shows **Awake**. Toggle the screen setting, change the duration, then press **Stop**. With a tray or menu bar item, verify that closing the window preserves an active session and relaunching restores the same instance. Let the timer expire while hidden and verify the OS power request disappears. Start again and choose **Quit Mateinate** to check immediate release. On Linux without a tray, closing should quit.
 
 ## Architecture
 
@@ -42,6 +42,8 @@ The tests cover session timing, input handling, layout and animation. To check t
 | --- | --- |
 | [core.blood](../core.blood) | Calculates deadlines, formats the countdown and decides when to request or release a hold. |
 | [platform.blood](../platform.blood) | Reads the clocks and manages native sleep requests. |
+| [linux_tray.c](../linux_tray.c) | GIO session activation, StatusNotifierItem and D-Bus menu. |
+| [mac_tray.m](../mac_tray.m) | AppKit menu bar and relaunch handling. |
 | [win_tray.c](../win_tray.c) | Windows tray menu, single-instance lock and clean installer shutdown. |
 | [main.blood](../main.blood) | Opens the window, handles messages and schedules timer and animation updates. |
 | [screen.blood](../screen.blood) | Lays out the controls, handles editable fields and calculates animation poses. |

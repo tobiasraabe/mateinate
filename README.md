@@ -39,7 +39,11 @@ Turn off **Keep the screen on** to let the display sleep. If you change the mode
 
 Your usual sleep settings resume when the timer ends or you press **Stop**.
 
-On Windows, closing the window or pressing `Esc` hides Mateinate in the tray and keeps the timer running. To quit, right-click the tray icon and choose **Quit Mateinate**. On macOS, close or press `Esc` to hide the window. Click the Dock icon to reopen it. The menu bar gourd also lets you control the session or quit. On Linux, closing the window or pressing `Esc` quits the app.
+- **Windows** — Close or press `Esc` to hide the window. Right-click the tray icon and choose **Quit Mateinate** to quit.
+- **macOS** — Close or press `Esc` to hide the window. Click the Dock icon to reopen it. The menu bar gourd lets you control the session or quit.
+- **Linux** — Close or press `Esc` to hide Mateinate when a system tray is available. Without one, minimize to keep the timer running. Closing the window then quits Mateinate.
+
+Mateinate remembers your duration and screen settings. It always starts with the timer off.
 
 ## Development
 
