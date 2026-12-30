@@ -256,3 +256,24 @@ test "the single-instance lock can be claimed and released" {
     }
 }
 
+
+test "background expiry clears the native Windows execution state" {
+    provide { WinPower, std.sys.SystemProcess } {
+        let s = AppState {}
+        s.model.active = true
+        s.model.deadline_ns = 100u64
+        if std.os.target() is .Windows {
+            apply_wake_cmd(mut s.model, .Acquire)
+            // SetThreadExecutionState returns the previous thread request.
+            let flags = windows_flags(true)
+            let before = WinPower.set_thread_execution_state(flags)
+            background_tick(mut s, 100u64)
+            let after = WinPower.set_thread_execution_state(ES_CONTINUOUS)
+            assert (before & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)) == (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            assert after != 0u32 && (after & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)) == 0u32
+        } else {
+            background_tick(mut s, 100u64)
+        }
+        assert !s.model.active && s.model.hold is .Rest
+    }
+}
