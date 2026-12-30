@@ -361,7 +361,7 @@ uint32_t mateinate_tray_hide_host(uint64_t host) {
 /// first show). The UI loop uses this to skip rendering while hidden while keeping timers alive.
 uint32_t mateinate_tray_window_hidden(void) {
     if (!g_hwnd || !IsWindow(g_hwnd)) return 0u;
-    return IsWindowVisible(g_hwnd) ? 0u : 1u;
+    return IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd) ? 0u : 1u;
 }
 
 /// Removes the tray icon, restores the original window procedure if the window still exists,
