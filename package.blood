@@ -27,7 +27,11 @@ Package {
             "mateinate_tray_destroy", "mateinate_tray_poll",
         ]
         linux: Link { c_sources: ["preferences.c"] }
-        macos: Link { c_sources: ["preferences.c"] }
+        macos: Link {
+            c_sources: ["preferences.c", "mac_tray.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit"]
+        }
         windows: Link {
             c_sources: ["win_tray.c", "preferences.c"]
             libs: ["gdi32", "advapi32", "shell32", "user32"]
